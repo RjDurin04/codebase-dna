@@ -1,5 +1,7 @@
 # codebase-dna 🧬
 
+[![npm version](https://img.shields.io/npm/v/codebase-dna.svg)](https://www.npmjs.com/package/codebase-dna)
+
 > **The Codebase Intelligence Layer for AI Coding Agents**
 
 `codebase-dna` is a local MCP (Model Context Protocol) server that statically analyzes your JavaScript/TypeScript codebase to extract implicit knowledge. It serves this knowledge to AI coding agents, ensuring they generate code that perfectly aligns with your project's conventions, architecture, and behavioral contracts. 

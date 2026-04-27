@@ -4,6 +4,9 @@
   "description": "Codebase intelligence layer for AI coding agents — auto-discovers conventions, architecture, and behavioral contracts via MCP",
   "type": "module",
   "main": "dist/src/index.js",
+  "files": [
+    "dist"
+  ],
   "bin": {
     "codebase-dna": "dist/bin/codebase-dna.js"
   },
