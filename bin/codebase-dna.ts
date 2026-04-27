@@ -36,9 +36,11 @@ program
 program
   .command("scan")
   .description("Run a full static analysis scan of the codebase")
-  .action(async () => {
-    console.log("Starting codebase-dna scan...");
-    const config = loadConfig();
+  .option("--rootDir <path>", "Root directory of the project to scan (defaults to cwd)")
+  .action(async (opts: { rootDir?: string }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    console.log(`Starting codebase-dna scan${rootDir ? ` on ${rootDir}` : ''}...`);
+    const config = loadConfig(rootDir);
     const store = new Store(config);
     
     try {
@@ -59,8 +61,11 @@ program
 program
   .command("serve")
   .description("Start the MCP stdio server (for use by AI agents)")
-  .action(async () => {
-    const config = loadConfig();
+  .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
+  .action(async (opts: { rootDir?: string }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    const config = loadConfig(rootDir);
+    console.error(`[Codebase-DNA] Root directory: ${config.rootDir}`);
     const store = new Store(config);
     
     // Auto-scan on startup if no previous snapshot exists

@@ -58,7 +58,17 @@ const DEFAULT_CONFIG: DnaConfig = {
 };
 
 export function loadConfig(rootDir?: string): DnaConfig {
-  const root = rootDir ? resolve(rootDir) : process.cwd();
+  // Priority for determining project root:
+  // 1. Explicit rootDir argument (from --rootDir CLI flag)
+  // 2. CODEBASE_DNA_ROOT environment variable
+  // 3. process.cwd() (last resort — may be the IDE's directory!)
+  const envRoot = process.env.CODEBASE_DNA_ROOT;
+  const root = rootDir
+    ? resolve(rootDir)
+    : envRoot
+      ? resolve(envRoot)
+      : process.cwd();
+
   const configPath = join(root, CONFIG_FILENAME);
 
   let userConfig: Partial<DnaConfig> = {};
@@ -73,7 +83,24 @@ export function loadConfig(rootDir?: string): DnaConfig {
     }
   }
 
-  const finalRoot = rootDir ? resolve(rootDir) : (userConfig.rootDir ? resolve(root, userConfig.rootDir) : root);
+  const finalRoot = rootDir
+    ? resolve(rootDir)
+    : envRoot
+      ? resolve(envRoot)
+      : (userConfig.rootDir ? resolve(root, userConfig.rootDir) : root);
+
+  // Warn if the resolved root doesn't look like a real project directory.
+  // This catches the common misconfiguration where process.cwd() is the IDE's
+  // installation directory rather than the user's project.
+  const projectMarkers = ["package.json", "tsconfig.json", "jsconfig.json", ".git", "Cargo.toml", "go.mod", "pyproject.toml"];
+  const hasMarker = projectMarkers.some((m) => existsSync(join(finalRoot, m)));
+  if (!hasMarker) {
+    console.warn(
+      `[codebase-dna] ⚠ Warning: Root directory "${finalRoot}" does not contain any project markers (package.json, tsconfig.json, .git, etc.).` +
+      `\n  This usually means the MCP server was spawned with the wrong working directory.` +
+      `\n  Fix: Pass --rootDir <project-path> in your MCP config args, or set the CODEBASE_DNA_ROOT environment variable.`
+    );
+  }
 
   return {
     ...DEFAULT_CONFIG,

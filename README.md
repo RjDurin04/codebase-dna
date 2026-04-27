@@ -36,26 +36,41 @@ When you tell an AI agent to "Add a payment processing service", it might:
 - **Always Up-to-Date**: Re-scans on file changes via `chokidar`.
 - **MCP-Native**: Purpose-built for AI agents via the standard Model Context Protocol.
 
-## User Guide: Setup & Installation
+## Setup & Installation
 
-`codebase-dna` is a standard MCP (Model Context Protocol) server. Instead of using it directly, you configure your AI coding agent or MCP client to connect to it. Since MCP is a global standard, the configuration format is exactly the same regardless of which AI tool you are using.
+`codebase-dna` connects directly to your AI coding agent (Cursor, Claude Desktop, Windsurf, Antigravity, etc.) via the Model Context Protocol (MCP).
 
 ### Prerequisites
+- **Node.js (v20+)**: Required to run the server. Check your version by running `node -v` in your terminal. If you don't have it, download it from [nodejs.org](https://nodejs.org/).
 
-1. **Node.js (v20 or higher)**: `codebase-dna` requires Node.js to run. 
-   - *How to check*: Open your terminal or command prompt and type `node -v`. If it prints `v20.x.x` or higher, you are good to go!
-   - *How to install*: If you don't have it, or your version is too old, download and install the "LTS" (Long Term Support) version from [nodejs.org](https://nodejs.org/).
-2. **`npx`**: This is a package runner that comes automatically bundled with Node.js. It allows your AI agent to download and run `codebase-dna` seamlessly in the background without requiring you to manually install anything globally.
+### Installation Steps
 
-### 1. Connecting to any MCP Client
+**Step 1: Open your AI Agent's MCP Settings**
+Locate your AI tool's MCP configuration file. This is usually named `mcp.json`, `claude_desktop_config.json`, or found inside the tool's settings menu under "MCP Servers".
 
-To connect `codebase-dna` to your AI assistant, follow these exact steps:
+**Step 2: Add the Configuration**
 
-**Step 1: Open your AI tool's MCP configuration**
-Find where your AI agent stores its MCP configuration. This is usually a file named `mcp.json` (or similar), or it is accessible via a settings menu called "MCP Servers".
+> [!IMPORTANT]
+> `codebase-dna` needs to know **which project directory to scan**. By default it uses the server process's working directory (`cwd`), but many IDEs set this to their own installation folder — **not** your project. You must tell the server your project root using one of the methods below.
 
-**Step 2: Add the standard configuration**
-Copy and paste the following standard JSON configuration into your MCP settings:
+#### Option A: Workspace-specific config (Recommended for Cursor / VS Code)
+
+Place this in your **workspace-level** MCP settings (e.g., `.cursor/mcp.json` or `.vscode/mcp.json`). The IDE will typically set `cwd` to the workspace root automatically:
+
+```json
+{
+  "mcpServers": {
+    "codebase-dna": {
+      "command": "npx",
+      "args": ["-y", "codebase-dna@latest", "serve"]
+    }
+  }
+}
+```
+
+#### Option B: Global config with explicit `--rootDir` (Recommended for Antigravity / global setups)
+
+If your IDE only supports a **global** MCP config, you **must** pass `--rootDir` to tell the server which project to scan:
 
 ```json
 {
@@ -65,29 +80,57 @@ Copy and paste the following standard JSON configuration into your MCP settings:
       "args": [
         "-y",
         "codebase-dna@latest",
-        "serve"
+        "serve",
+        "--rootDir", "C:/Projects/your-project"
       ]
     }
   }
 }
 ```
 
-**Step 3: Understand the configuration (Optional but helpful)**
-- **`mcpServers`**: The standard JSON key that holds all your MCP server connections.
-- **`codebase-dna`**: The name of our server (you can name this whatever you like).
-- **`command`: `"npx"`**: Tells the client to use Node's `npx` tool to execute the package.
-- **`args`: `["-y", "codebase-dna@latest", "serve"]`**:
-  - `-y`: Automatically accepts the installation prompt (crucial for background execution by an AI).
-  - `codebase-dna@latest`: Ensures your AI is always using the most up-to-date version of the intelligence server.
-  - `serve`: The specific command that starts the server so your AI can communicate with it.
+> [!NOTE]
+> Replace `C:/Projects/your-project` with the **absolute path** to the project you want to analyze. When switching projects, update this path accordingly.
 
-**Step 4: Restart your AI Agent**
-Once you save the file, restart your AI application. It will automatically start the server in the background and gain access to all the `dna_*` tools!
+#### Option C: Environment variable
+
+You can also set the `CODEBASE_DNA_ROOT` environment variable instead of using `--rootDir`:
+
+```json
+{
+  "mcpServers": {
+    "codebase-dna": {
+      "command": "npx",
+      "args": ["-y", "codebase-dna@latest", "serve"],
+      "env": {
+        "CODEBASE_DNA_ROOT": "C:/Projects/your-project"
+      }
+    }
+  }
+}
+```
+
+**Priority order**: `--rootDir` flag > `CODEBASE_DNA_ROOT` env var > `process.cwd()`.
+
+**Step 3: Restart and Scan**
+1. Restart your AI application to load the new configuration.
+2. Open a chat in your AI tool and say: **"Please use the `dna_scan` tool to run a full scan of this project."**
 
 > [!NOTE]  
-> **Generated Files:** When `codebase-dna` runs for the first time, it will automatically generate a `.codebase-dna` folder in the root of your project. This folder acts as a local cache/database (using SQLite) to securely store the analyzed knowledge. **You should add `.codebase-dna/` to your project's `.gitignore` file.**
+> **Generated Files:** Once the scan runs successfully, `codebase-dna` will automatically create a `.codebase-dna` folder in your project directory to store the analyzed knowledge. **Add `.codebase-dna/` to your project's `.gitignore` file.**
 
-### 2. Configuration (Optional)
+### Troubleshooting
+
+**Symptoms of wrong project root:**
+- The scan runs but finds files from the IDE's own installation directory
+- `dna_conventions` returns examples pointing to IDE internal files (e.g., `resources/app/extensions/...`)
+- `dna_boundaries` only finds one layer that doesn't match your project
+- `dna_contract` can't find your project's functions
+- `dna_can_import` rejects project files with "path traversal" errors
+- No `.codebase-dna/` folder appears in your project directory
+
+**Fix:** Add `--rootDir` to your MCP config args pointing to your project's absolute path (see Option B above).
+
+### Configuration (Optional)
 
 `codebase-dna` works out of the box with zero configuration, but you can customize its behavior by creating a `codebase-dna.config.json` file in your project root:
 
@@ -111,7 +154,7 @@ Once you save the file, restart your AI application. It will automatically start
 }
 ```
 
-### 3. Available MCP Tools
+### Available MCP Tools
 
 Once connected, your AI agent will have access to 8 native tools:
 - `dna_scan`: Triggers a full or incremental scan of the codebase.
@@ -150,13 +193,14 @@ If you prefer to clone the repository and run the server directly from source in
          "command": "node",
          "args": [
            "C:/absolute/path/to/cloned/codebase-dna/dist/bin/codebase-dna.js",
-           "serve"
+           "serve",
+           "--rootDir", "C:/Projects/your-project"
          ]
        }
      }
    }
    ```
-*(Make sure to replace the path with the actual absolute path to where you cloned the repository).*
+*(Replace both paths with the actual absolute paths on your system.)*
 
 ## License
 MIT
