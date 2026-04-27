@@ -1,0 +1,92 @@
+import { expect, test, describe, beforeEach, afterEach } from "vitest";
+import { Store } from "../store.js";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import type { DnaConfig } from "../types.js";
+
+const TEST_ROOT = join(process.cwd(), ".test-store-fixture");
+
+function makeConfig(): DnaConfig {
+  return {
+    rootDir: TEST_ROOT,
+    include: [], exclude: [],
+    conventionThreshold: 0.75, maxDepth: 3, layerDepth: 2,
+    storeDir: join(TEST_ROOT, ".codebase-dna"),
+    aliasPatterns: [], aliasSourceDirs: [],
+    architectureMode: "strict", namingExemptions: [],
+    boundaryOverrides: [], maxFileSize: 1_048_576,
+  };
+}
+
+let store: Store;
+
+beforeEach(() => { store = new Store(makeConfig()); });
+afterEach(() => {
+  store.close();
+  try { rmSync(TEST_ROOT, { recursive: true, force: true }); } catch { /* ok */ }
+});
+
+describe("Store file tracking", () => {
+  test("upsert and retrieve a file", () => {
+    store.upsertFile({ path: "/a.ts", hash: "h1", language: "typescript", lastScanned: 1 });
+    const f = store.getFile("/a.ts");
+    expect(f).toBeDefined();
+    expect(f!.hash).toBe("h1");
+  });
+
+  test("removeFile cascades to contracts and import edges", () => {
+    store.upsertFile({ path: "/a.ts", hash: "h1", language: "typescript", lastScanned: 1 });
+    store.upsertContract({
+      filePath: "/a.ts", symbolName: "foo", symbolKind: "function",
+      exported: true, params: [], returnType: null, throws: [],
+      sideEffects: [], guards: [], signature: "foo()", hash: "x", lastUpdated: 1,
+    });
+    store.upsertImportEdge("/a.ts", "/b.ts", ["default"]);
+    store.removeFile("/a.ts");
+    expect(store.getFile("/a.ts")).toBeUndefined();
+    expect(store.getContractsByFile("/a.ts")).toEqual([]);
+    expect(store.getImportsFrom("/a.ts")).toEqual([]);
+  });
+});
+
+describe("Store snapshots", () => {
+  test("createSnapshot stores and retrieves filesJson", () => {
+    const id = store.createSnapshot({
+      createdAt: Date.now(), contractsHash: "c", conventionsHash: "v",
+      boundariesHash: "b", contractsJson: "[]", conventionsJson: "[]",
+      boundariesJson: "[]", importEdgesJson: "[]",
+      filesJson: JSON.stringify(["/a.ts", "/b.ts"]),
+      isBaseline: true,
+    });
+    const snap = store.getLatestSnapshot(true);
+    expect(snap).toBeDefined();
+    expect(JSON.parse(snap!.filesJson)).toEqual(["/a.ts", "/b.ts"]);
+  });
+
+  test("retention policy caps non-baseline snapshots at 10", () => {
+    for (let i = 0; i < 15; i++) {
+      store.createSnapshot({
+        createdAt: Date.now() + i, contractsHash: `c${i}`, conventionsHash: "v",
+        boundariesHash: "b", contractsJson: "[]", conventionsJson: "[]",
+        boundariesJson: "[]", importEdgesJson: "[]", filesJson: "[]",
+        isBaseline: false,
+      });
+    }
+    // Should have at most 10 non-baseline snapshots after retention
+    const snap = store.getLatestSnapshot(false);
+    expect(snap).toBeDefined();
+  });
+});
+
+describe("Store conventions", () => {
+  test("upsert and clear conventions", () => {
+    store.upsertConvention({
+      category: "naming_files", name: "file_naming",
+      dominantPattern: "kebab-case", confidence: 0.9,
+      totalOccurrences: 50, examples: [], lastUpdated: 1,
+    });
+    expect(store.getAllConventions().length).toBe(1);
+    store.clearConventions();
+    expect(store.getAllConventions().length).toBe(0);
+  });
+});

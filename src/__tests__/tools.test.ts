@@ -1,0 +1,56 @@
+import { expect, test, describe } from "vitest";
+import { normalizePath } from "../utils.js";
+import { detectNamingStyle } from "../utils.js";
+
+describe("Path traversal guard logic", () => {
+  function isInsideRoot(absPath: string, rootDir: string): boolean {
+    const normalizedRoot = normalizePath(rootDir).replace(/\/+$/, "");
+    const p = normalizePath(absPath);
+    return p === normalizedRoot || p.startsWith(normalizedRoot + "/");
+  }
+
+  test("accepts files inside project root", () => {
+    expect(isInsideRoot("/project/src/foo.ts", "/project")).toBe(true);
+  });
+
+  test("accepts the project root itself", () => {
+    expect(isInsideRoot("/project", "/project")).toBe(true);
+    expect(isInsideRoot("/project", "/project/")).toBe(true);
+  });
+
+  test("rejects paths outside project root", () => {
+    expect(isInsideRoot("/other/file.ts", "/project")).toBe(false);
+  });
+
+  test("rejects prefix collisions (e.g. /project-evil)", () => {
+    expect(isInsideRoot("/project-evil/file.ts", "/project")).toBe(false);
+  });
+});
+
+describe("detectNamingStyle", () => {
+  test("detects kebab-case", () => {
+    expect(detectNamingStyle("my-component")).toBe("kebab-case");
+  });
+
+  test("detects camelCase", () => {
+    expect(detectNamingStyle("myComponent")).toBe("camelCase");
+  });
+
+  test("detects PascalCase", () => {
+    expect(detectNamingStyle("MyComponent")).toBe("PascalCase");
+  });
+
+  test("detects snake_case", () => {
+    expect(detectNamingStyle("my_component")).toBe("snake_case");
+  });
+
+  test("returns unknown for exempted names", () => {
+    expect(detectNamingStyle("index", ["index"])).toBe("unknown");
+  });
+
+  test("returns unknown for single lowercase words (ambiguous)", () => {
+    expect(detectNamingStyle("utils")).toBe("unknown");
+    expect(detectNamingStyle("store")).toBe("unknown");
+    expect(detectNamingStyle("config")).toBe("unknown");
+  });
+});

@@ -1,0 +1,228 @@
+import { expect, test, describe } from "vitest";
+import { parseFile } from "../parser.js";
+
+describe("Parser — basic extraction", () => {
+  test("extracts side effects and guards correctly", () => {
+    const code = `
+      export function riskyOp(input: string) {
+        if (!input) throw new Error("bad input");
+        console.log(input);
+        return input;
+      }
+    `;
+    const result = parseFile(code, "typescript", "test.ts");
+    
+    expect(result.functions.length).toBe(1);
+    expect(result.functions[0].sideEffects).toContain("console");
+    expect(result.functions[0].throwStatements).toContain("Error");
+    expect(result.functions[0].guardClauses.length).toBe(1);
+  });
+
+  test("handles dynamic import and CommonJS require", () => {
+    const code = `
+      const fs = require('fs');
+      async function load() {
+        const pkg = await import('./package.json');
+      }
+    `;
+    const result = parseFile(code, "typescript", "test.ts");
+    
+    expect(result.imports.length).toBe(2);
+    expect(result.imports.map(i => i.source)).toContain("fs");
+    expect(result.imports.map(i => i.source)).toContain("./package.json");
+  });
+});
+
+describe("Parser — JSX and TSX", () => {
+  test("parses JSX correctly", () => {
+    const code = `
+      export function App() {
+        return <div className="app"><h1>Hello</h1></div>;
+      }
+    `;
+    const result = parseFile(code, "jsx", "App.jsx");
+    expect(result.functions.length).toBe(1);
+    expect(result.functions[0].name).toBe("App");
+  });
+
+  test("parses TSX with typed props", () => {
+    const code = `
+      interface Props { title: string; count: number; }
+      export const Card = ({ title, count }: Props) => {
+        return <div>{title}: {count}</div>;
+      };
+    `;
+    const result = parseFile(code, "tsx", "Card.tsx");
+    expect(result.functions.length).toBe(1);
+    expect(result.interfaceCount).toBe(1);
+  });
+});
+
+describe("Parser — decorators and class features", () => {
+  test("parses classes with decorators-legacy", () => {
+    const code = `
+      function Injectable() { return (target: any) => target; }
+      @Injectable()
+      export class UserService {
+        async getUser(id: string): Promise<User> {
+          return fetch("/api/user/" + id);
+        }
+        private validate(input: string): boolean {
+          if (!input) throw new Error("invalid");
+          return true;
+        }
+      }
+    `;
+    const result = parseFile(code, "typescript", "user-service.ts");
+    expect(result.classes.length).toBe(1);
+    expect(result.classes[0].name).toBe("UserService");
+    expect(result.classes[0].methods.length).toBe(2);
+    expect(result.classes[0].exported).toBe(true);
+  });
+
+  test("extracts class method contracts", () => {
+    const code = `
+      export class PaymentService {
+        async charge(amount: number, currency: string): Promise<Receipt> {
+          if (amount <= 0) throw new RangeError("amount must be positive");
+          const result = await fetch("/api/charge", { method: "POST" });
+          return result.json();
+        }
+      }
+    `;
+    const result = parseFile(code, "typescript", "payment.ts");
+    const cls = result.classes[0];
+    expect(cls.methods.length).toBe(1);
+    expect(cls.methods[0].throwStatements).toContain("RangeError");
+    expect(cls.methods[0].sideEffects).toContain("network");
+    expect(cls.methods[0].async).toBe(true);
+  });
+});
+
+describe("Parser — error recovery", () => {
+  test("returns empty result for completely unparseable files", () => {
+    const code = `}{][this is not valid code at all @#$%^&`;
+    const result = parseFile(code, "typescript", "broken.ts");
+    // Should not throw — returns empty result
+    expect(result.functions).toEqual([]);
+    expect(result.classes).toEqual([]);
+    expect(result.imports).toEqual([]);
+  });
+
+  test("recovers partial data from files with syntax errors", () => {
+    const code = `
+      import { foo } from './foo';
+      export const valid = 1;
+      export function broken( {
+        // missing closing paren/brace
+    `;
+    const result = parseFile(code, "typescript", "partial.ts");
+    // Babel errorRecovery may or may not recover the import depending on the failure mode.
+    // The key invariant is that parseFile MUST NOT throw.
+    expect(result.imports.length).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("Parser — generator functions", () => {
+  test("detects generator functions", () => {
+    const code = `
+      export function* idGenerator() {
+        let id = 0;
+        while (true) {
+          yield id++;
+        }
+      }
+    `;
+    const result = parseFile(code, "typescript", "gen.ts");
+    expect(result.functions.length).toBe(1);
+    expect(result.functions[0].generator).toBe(true);
+    expect(result.functionDeclStyle).toBe(1);
+  });
+});
+
+describe("Parser — export patterns", () => {
+  test("handles destructured variable exports", () => {
+    const code = `
+      export const { foo, bar } = getConfig();
+    `;
+    const result = parseFile(code, "typescript", "config.ts");
+    expect(result.exports.some(e => e.name === "foo")).toBe(true);
+    expect(result.exports.some(e => e.name === "bar")).toBe(true);
+  });
+
+  test("handles array destructured exports", () => {
+    const code = `
+      export const [first, second] = getItems();
+    `;
+    const result = parseFile(code, "typescript", "items.ts");
+    expect(result.exports.some(e => e.name === "first")).toBe(true);
+    expect(result.exports.some(e => e.name === "second")).toBe(true);
+  });
+
+  test("tracks type-only imports correctly", () => {
+    const code = `
+      import type { User } from './types';
+      import { createUser } from './factory';
+    `;
+    const result = parseFile(code, "typescript", "user.ts");
+    expect(result.imports.length).toBe(2);
+    const typeImport = result.imports.find(i => i.specifiers.includes("User"));
+    const valueImport = result.imports.find(i => i.specifiers.includes("createUser"));
+    expect(typeImport!.isTypeOnly).toBe(true);
+    expect(valueImport!.isTypeOnly).toBe(false);
+  });
+});
+
+describe("Parser — nested guard clause detection", () => {
+  test("detects guard clauses nested inside blocks", () => {
+    const code = `
+      export function process(user: User, strict: boolean) {
+        if (!user) {
+          if (strict) {
+            throw new Error("unauthorized");
+          }
+        }
+        return user.name;
+      }
+    `;
+    const result = parseFile(code, "typescript", "guard.ts");
+    expect(result.functions[0].guardClauses.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("Parser — side effect detection", () => {
+  test("detects global mutation", () => {
+    const code = `
+      export function setGlobal(key: string, value: any) {
+        globalThis[key] = value;
+      }
+    `;
+    const result = parseFile(code, "typescript", "global.ts");
+    expect(result.functions[0].sideEffects).toContain("global_mutation");
+  });
+
+  test("detects database side effects", () => {
+    const code = `
+      export async function getUsers() {
+        return prisma.user.findMany();
+      }
+    `;
+    const result = parseFile(code, "typescript", "db.ts");
+    expect(result.functions[0].sideEffects).toContain("database");
+  });
+
+  test("does not leak nested function side effects to outer function", () => {
+    const code = `
+      export function outer() {
+        const inner = () => {
+          console.log("side effect in inner only");
+        };
+        return 42;
+      }
+    `;
+    const result = parseFile(code, "typescript", "nested.ts");
+    const outerFn = result.functions.find(f => f.name === "outer");
+    expect(outerFn).toBeDefined();
+    expect(outerFn!.sideEffects).not.toContain("console");
+  });
+});

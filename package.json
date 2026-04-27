@@ -1,0 +1,52 @@
+{
+  "name": "codebase-dna",
+  "version": "1.0.0",
+  "description": "Codebase intelligence layer for AI coding agents — auto-discovers conventions, architecture, and behavioral contracts via MCP",
+  "type": "module",
+  "main": "dist/src/index.js",
+  "bin": {
+    "codebase-dna": "dist/bin/codebase-dna.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node dist/src/index.js",
+    "serve": "node dist/bin/codebase-dna.js serve",
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "ai",
+    "coding-agent",
+    "codebase",
+    "conventions",
+    "architecture",
+    "vibe-coding",
+    "developer-tools"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.2",
+    "@babel/traverse": "^7.29.0",
+    "@babel/types": "^7.29.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "better-sqlite3": "^12.9.0",
+    "chokidar": "^5.0.0",
+    "commander": "^14.0.3",
+    "fast-glob": "^3.3.3",
+    "strip-json-comments": "^5.0.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/babel__traverse": "^7.28.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^25.6.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.5"
+  }
+}
