@@ -30,7 +30,7 @@ export class DnaMcpServer {
   ) {
     this.server = new McpServer({
       name: "codebase-dna",
-      version: "1.1.0",
+      version: "1.2.0",
     });
 
     this.registerTools();
