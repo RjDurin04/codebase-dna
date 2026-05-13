@@ -9,7 +9,13 @@ function formatEdge(edge: CallEdge, config: DnaConfig): string {
   const file = normalizePath(edge.callerFile).startsWith(normalizePath(config.rootDir))
     ? normalizePath(edge.callerFile).slice(normalizePath(config.rootDir).replace(/\/+$/, "").length + 1)
     : edge.callerFile;
-  return `- \`${edge.callerSymbol}\` (${file}:${edge.line}) -> \`${edge.calleeName}\` [${edge.calleeKind}, ${Math.round(edge.confidence * 100)}%]`;
+  const targetFile = edge.targetFile && normalizePath(edge.targetFile).startsWith(normalizePath(config.rootDir))
+    ? normalizePath(edge.targetFile).slice(normalizePath(config.rootDir).replace(/\/+$/, "").length + 1)
+    : edge.targetFile;
+  const resolved = edge.targetSymbol
+    ? ` => \`${edge.targetSymbol}\`${targetFile ? ` (${targetFile})` : ""}`
+    : "";
+  return `- \`${edge.callerSymbol}\` (${file}:${edge.line}) -> \`${edge.calleeName}\`${resolved} [${edge.calleeKind}, ${edge.resolution ?? "unresolved"}, ${Math.round(edge.confidence * 100)}%]`;
 }
 
 function resolveOptionalPath(filePath: string | undefined, config: DnaConfig): string | undefined {

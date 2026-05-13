@@ -6,6 +6,7 @@ import { parse, type ParserPlugin } from "@babel/parser";
 import type { File as BabelFile } from "@babel/types";
 import type { Language } from "./types.js";
 import traverseModule from "@babel/traverse";
+import { parsePhpFile } from "./php-parser.js";
 
 // Robust ESM interop for Babel traverse — handles CJS default export
 // across all Node versions, package managers, and bundler configurations
@@ -14,9 +15,16 @@ const traverse = (typeof traverseModule === "function"
   : (traverseModule as any).default) as typeof import("@babel/traverse").default;
 
 /** Parsed import from a file */
+export interface ParsedImportBinding {
+  imported: string;
+  local: string;
+  kind: "default" | "named" | "namespace";
+}
+
 export interface ParsedImport {
   source: string;
   specifiers: string[];
+  bindings: ParsedImportBinding[];
   isTypeOnly: boolean;
   line: number;
 }
@@ -25,6 +33,8 @@ export interface ParsedImport {
 export interface ParsedExport {
   name: string;
   kind: "named" | "default" | "re-export";
+  local?: string;
+  source?: string;
   line: number;
 }
 
@@ -54,6 +64,11 @@ export interface ParsedFunction {
   sideEffects: string[];
   guardClauses: string[];
   calls: ParsedCall[];
+  localTypeAliases: Array<{
+    name: string;
+    typeName: string;
+    line: number;
+  }>;
   line: number;
   endLine: number;
   source: string;
@@ -206,6 +221,10 @@ function extractCallSite(node: any, isNew: boolean = false): ParsedCall {
 
 /** Parse a source file and extract all structural information */
 export function parseFile(source: string, language: Language, filePath: string = "unknown"): ParseResult {
+  if (language === "php") {
+    return parsePhpFile(source, filePath);
+  }
+
   // Strip shebang to prevent Babel parse failures
   if (source.startsWith("#!")) {
     source = "//" + source.slice(2);
@@ -247,15 +266,29 @@ export function parseFile(source: string, language: Language, filePath: string =
   traverse(ast, {
     ImportDeclaration(path) {
       const node = path.node;
+      const specifiers: string[] = [];
+      const bindings: ParsedImportBinding[] = [];
+
+      for (const spec of node.specifiers) {
+        if (spec.type === "ImportDefaultSpecifier") {
+          specifiers.push("default");
+          bindings.push({ imported: "default", local: spec.local.name, kind: "default" });
+        } else if (spec.type === "ImportNamespaceSpecifier") {
+          specifiers.push("*");
+          bindings.push({ imported: "*", local: spec.local.name, kind: "namespace" });
+        } else {
+          const imported = spec.imported.type === "Identifier"
+            ? spec.imported.name
+            : spec.imported.value;
+          specifiers.push(imported);
+          bindings.push({ imported, local: spec.local.name, kind: "named" });
+        }
+      }
+
       result.imports.push({
         source: node.source.value,
-        specifiers: node.specifiers.map((s) => {
-          if (s.type === "ImportDefaultSpecifier") return "default";
-          if (s.type === "ImportNamespaceSpecifier") return "*";
-          return s.imported.type === "Identifier"
-            ? s.imported.name
-            : s.imported.value;
-        }),
+        specifiers,
+        bindings,
         isTypeOnly: (node as any).importKind === "type" || (node.specifiers && node.specifiers.length > 0 && node.specifiers.every((s: any) => s.importKind === "type")),
         line: node.loc?.start.line ?? 0,
       });
@@ -269,11 +302,12 @@ export function parseFile(source: string, language: Language, filePath: string =
           node.declaration.type === "FunctionDeclaration" &&
           node.declaration.id
         ) {
-          result.exports.push({
-            name: node.declaration.id.name,
-            kind: "named",
-            line: node.loc?.start.line ?? 0,
-          });
+            result.exports.push({
+              name: node.declaration.id.name,
+              kind: "named",
+              local: node.declaration.id.name,
+              line: node.loc?.start.line ?? 0,
+            });
         } else if (
           node.declaration.type === "VariableDeclaration"
         ) {
@@ -282,6 +316,7 @@ export function parseFile(source: string, language: Language, filePath: string =
               result.exports.push({
                 name: decl.id.name,
                 kind: "named",
+                local: decl.id.name,
                 line: node.loc?.start.line ?? 0,
               });
             } else if (decl.id.type === "ObjectPattern") {
@@ -290,6 +325,7 @@ export function parseFile(source: string, language: Language, filePath: string =
                   result.exports.push({
                     name: prop.value.name,
                     kind: "named",
+                    local: prop.value.name,
                     line: node.loc?.start.line ?? 0,
                   });
                 }
@@ -298,10 +334,11 @@ export function parseFile(source: string, language: Language, filePath: string =
               for (const elem of decl.id.elements) {
                 if (elem && elem.type === "Identifier") {
                   result.exports.push({
-                    name: elem.name,
-                    kind: "named",
-                    line: node.loc?.start.line ?? 0,
-                  });
+                  name: elem.name,
+                  kind: "named",
+                  local: elem.name,
+                  line: node.loc?.start.line ?? 0,
+                });
                 }
               }
             }
@@ -313,6 +350,7 @@ export function parseFile(source: string, language: Language, filePath: string =
           result.exports.push({
             name: node.declaration.id.name,
             kind: "named",
+            local: node.declaration.id.name,
             line: node.loc?.start.line ?? 0,
           });
         } else if (
@@ -323,6 +361,7 @@ export function parseFile(source: string, language: Language, filePath: string =
           result.exports.push({
             name: node.declaration.id.name,
             kind: "named",
+            local: node.declaration.id.name,
             line: node.loc?.start.line ?? 0,
           });
         }
@@ -332,10 +371,13 @@ export function parseFile(source: string, language: Language, filePath: string =
           if (spec.type === "ExportSpecifier") {
             const name = spec.exported.type === "Identifier" ? spec.exported.name : 
                          spec.exported.type === "StringLiteral" ? spec.exported.value : "";
+            const local = spec.local.name;
             if (name) {
               result.exports.push({
                 name,
                 kind: node.source ? "re-export" : "named",
+                local,
+                source: node.source?.value,
                 line: node.loc?.start.line ?? 0,
               });
             }
@@ -346,17 +388,27 @@ export function parseFile(source: string, language: Language, filePath: string =
 
     ExportDefaultDeclaration(path) {
       result.defaultExportCount++;
+      const declaration = path.node.declaration;
+      const local =
+        (declaration.type === "FunctionDeclaration" || declaration.type === "ClassDeclaration") && declaration.id
+          ? declaration.id.name
+          : declaration.type === "Identifier"
+            ? declaration.name
+            : "default";
       result.exports.push({
         name: "default",
         kind: "default",
+        local,
         line: path.node.loc?.start.line ?? 0,
       });
     },
 
     ExportAllDeclaration(path) {
       result.exports.push({
-        name: path.node.source?.value ?? "*",
+        name: "*",
         kind: "re-export",
+        local: "*",
+        source: path.node.source?.value,
         line: path.node.loc?.start.line ?? 0,
       });
     },
@@ -493,6 +545,7 @@ export function parseFile(source: string, language: Language, filePath: string =
         result.imports.push({
           source: node.arguments[0].value,
           specifiers: ["*"],
+          bindings: [],
           isTypeOnly: false,
           line: node.loc?.start.line ?? 0,
         });
@@ -500,6 +553,7 @@ export function parseFile(source: string, language: Language, filePath: string =
         result.imports.push({
           source: node.arguments[0].value,
           specifiers: ["*"],
+          bindings: [],
           isTypeOnly: false,
           line: node.loc?.start.line ?? 0,
         });
@@ -569,7 +623,7 @@ export function parseFile(source: string, language: Language, filePath: string =
   });
 
   // Re-associate exports with functions/classes to capture `export { foo }` patterns
-  const exportedNames = new Set(result.exports.map((e) => e.name));
+  const exportedNames = new Set(result.exports.flatMap((e) => e.source ? [e.name] : [e.name, e.local ?? e.name]));
   for (const fn of result.functions) {
     if (exportedNames.has(fn.name)) fn.exported = true;
   }
@@ -635,6 +689,7 @@ function extractFunction(
   const guardClauses: string[] = [];
   const sideEffects: string[] = [];
   const calls: ParsedCall[] = [];
+  const localTypeAliases: ParsedFunction["localTypeAliases"] = [];
 
   const addSideEffect = (effect: string) => {
     if (!sideEffects.includes(effect)) sideEffects.push(effect);
@@ -810,6 +865,21 @@ function extractFunction(
         }
       }
 
+      if (
+        n.type === "VariableDeclarator" &&
+        n.id?.type === "Identifier" &&
+        n.init?.type === "NewExpression"
+      ) {
+        const typeName = memberToString(n.init.callee);
+        if (typeName) {
+          localTypeAliases.push({
+            name: n.id.name,
+            typeName,
+            line: n.loc?.start.line ?? n.init.loc?.start.line ?? 0,
+          });
+        }
+      }
+
       // Detect global mutation: assignments to globalThis, window, or global properties
       if (n.type === "AssignmentExpression" && n.left.type === "MemberExpression") {
         const obj = n.left.object;
@@ -842,6 +912,7 @@ function extractFunction(
     sideEffects,
     guardClauses,
     calls,
+    localTypeAliases,
     line: startLine,
     endLine,
     source: sourceText,

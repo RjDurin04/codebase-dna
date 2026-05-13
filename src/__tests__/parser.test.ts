@@ -48,6 +48,174 @@ describe("Parser — basic extraction", () => {
   });
 });
 
+describe("Parser - PHP and Laravel", () => {
+  test("extracts Laravel controller imports, contracts, calls, and side effects", () => {
+    const code = `<?php
+      namespace App\\Http\\Controllers;
+
+      use App\\Services\\UserService;
+      use Illuminate\\Support\\Facades\\Log;
+      use Illuminate\\Http\\JsonResponse;
+      use Illuminate\\Http\\Request;
+
+      class UserController extends Controller
+      {
+          public function show(Request $request, UserService $users): JsonResponse
+          {
+              if (! $request->user()) {
+                  abort(403);
+              }
+
+              $user = $users->find($request->route('id'));
+              Log::info('loaded user');
+
+              return response()->json($user);
+          }
+
+          private function purge(): void
+          {
+              DB::table('users')->delete();
+          }
+      }
+    `;
+
+    const result = parseFile(code, "php", "UserController.php");
+    expect(result.imports.map(i => i.source)).toContain("App\\Services\\UserService");
+    expect(result.imports.map(i => i.source)).toContain("Illuminate\\Support\\Facades\\Log");
+    expect(result.classes.length).toBe(1);
+
+    const cls = result.classes[0];
+    expect(cls.name).toBe("UserController");
+    expect(cls.superClass).toBe("Controller");
+    expect(cls.methods.length).toBe(2);
+
+    const show = cls.methods.find(m => m.name === "show")!;
+    expect(show.exported).toBe(true);
+    expect(show.params.map(p => p.name)).toEqual(["request", "users"]);
+    expect(show.params[0].type).toBe("Request");
+    expect(show.returnType).toBe("JsonResponse");
+    expect(show.throwStatements).toContain("abort");
+    expect(show.guardClauses.length).toBeGreaterThan(0);
+    expect(show.sideEffects).toContain("console");
+    expect(show.calls.map(c => c.callee)).toContain("users.find");
+    expect(show.calls.map(c => c.callee)).toContain("Log::info");
+
+    const purge = cls.methods.find(m => m.name === "purge")!;
+    expect(purge.exported).toBe(false);
+    expect(purge.sideEffects).toContain("database");
+  });
+
+  test("extracts PHP functions, require imports, and throws", () => {
+    const code = `<?php
+      require_once __DIR__ . '/bootstrap.php';
+
+      function ensure_user(?string $id = null): array
+      {
+          if (! $id) {
+              throw new InvalidArgumentException('missing id');
+          }
+
+          return User::query()->find($id);
+      }
+    `;
+
+    const result = parseFile(code, "php", "helpers.php");
+    expect(result.imports.map(i => i.source)).toContain("./bootstrap.php");
+    expect(result.functions.length).toBe(1);
+    expect(result.functions[0].name).toBe("ensure_user");
+    expect(result.functions[0].params[0]).toMatchObject({
+      name: "id",
+      type: "?string",
+      optional: true,
+    });
+    expect(result.functions[0].returnType).toBe("array");
+    expect(result.functions[0].throwStatements).toContain("InvalidArgumentException");
+    expect(result.functions[0].sideEffects).toContain("database");
+  });
+
+  test("handles grouped imports, interfaces, traits, enums, promoted params, and arrows", () => {
+    const code = `<?php
+      namespace App\\Actions;
+
+      use App\\Domain\\{User, Team as TeamModel};
+      use function App\\Support\\str_slug;
+
+      interface SendsMail
+      {
+          public function send(Mailable&ShouldQueue $mail): bool;
+      }
+
+      trait LogsActivity
+      {
+          public function record(): void
+          {
+              echo 'recorded';
+          }
+      }
+
+      enum Status: string
+      {
+          case Draft = 'draft';
+
+          public function label(): string
+          {
+              return match ($this) {
+                  self::Draft => 'Draft',
+              };
+          }
+      }
+
+      class CreateUser
+      {
+          public function __construct(public readonly ?string $name = null)
+          {
+          }
+
+          public function __invoke(): void
+          {
+              try {
+                  $slug = str_slug($this->name);
+                  $id = DB::transaction(fn () => User::query()->create(['slug' => $slug]));
+              } catch (\\Throwable $e) {
+                  throw $e;
+              }
+          }
+      }
+    `;
+
+    const result = parseFile(code, "php", "CreateUser.php");
+    expect(result.imports.map(i => i.source)).toContain("App\\Domain\\User");
+    expect(result.imports.map(i => i.source)).toContain("App\\Domain\\Team");
+    expect(result.imports.map(i => i.specifiers[0])).toContain("TeamModel");
+    expect(result.imports.map(i => i.source)).toContain("App\\Support\\str_slug");
+    expect(result.interfaceCount).toBe(1);
+    expect(result.enumCount).toBe(1);
+    expect(result.arrowFnStyle).toBe(1);
+    expect(result.tryCatchCount).toBe(1);
+
+    const sendsMail = result.classes.find(c => c.name === "SendsMail")!;
+    expect(sendsMail.methods[0].params[0].type).toBe("Mailable&ShouldQueue");
+    expect(sendsMail.methods[0].returnType).toBe("bool");
+
+    const trait = result.classes.find(c => c.name === "LogsActivity")!;
+    expect(trait.methods[0].sideEffects).toContain("console");
+
+    const action = result.classes.find(c => c.name === "CreateUser")!;
+    const ctor = action.methods.find(m => m.name === "__construct")!;
+    expect(ctor.params[0]).toMatchObject({
+      name: "name",
+      type: "?string",
+      optional: true,
+    });
+
+    const invoke = action.methods.find(m => m.name === "__invoke")!;
+    expect(invoke.throwStatements).toContain("Variable<e>");
+    expect(invoke.sideEffects).toContain("database");
+    expect(invoke.calls.map(c => c.callee)).toContain("DB::transaction");
+    expect(invoke.calls.map(c => c.callee)).toContain("str_slug");
+  });
+});
+
 describe("Parser — JSX and TSX", () => {
   test("parses JSX correctly", () => {
     const code = `

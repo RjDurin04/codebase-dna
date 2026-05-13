@@ -1,6 +1,6 @@
 import { expect, test, describe, beforeEach, afterEach } from "vitest";
 import { Store } from "../store.js";
-import { analyzeArchitecture, applyBoundaryOverrides, checkImportAllowed } from "../analyzers/architecture.js";
+import { analyzeArchitecture, applyBoundaryOverrides, checkImportAllowed, suggestBoundaryOverrides } from "../analyzers/architecture.js";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DnaConfig, ArchBoundary } from "../types.js";
@@ -86,6 +86,27 @@ describe("analyzeArchitecture", () => {
     const permissiveAllowed = permissive.reduce((sum, b) => sum + b.allowedImports.length, 0);
     expect(permissiveAllowed).toBeGreaterThanOrEqual(strictAllowed);
   });
+
+  test("keeps observed imports allowed in inferred architecture", () => {
+    store.upsertFile({ path: `${TEST_ROOT}/src/core/index.ts`, hash: "a", language: "typescript", lastScanned: 1 });
+    store.upsertFile({ path: `${TEST_ROOT}/src/feature/use-case.ts`, hash: "b", language: "typescript", lastScanned: 1 });
+    store.upsertFile({ path: `${TEST_ROOT}/src/routes/api.ts`, hash: "c", language: "typescript", lastScanned: 1 });
+    store.upsertFile({ path: `${TEST_ROOT}/src/services/user.ts`, hash: "d", language: "typescript", lastScanned: 1 });
+    store.upsertFile({ path: `${TEST_ROOT}/src/tools/scan.ts`, hash: "e", language: "typescript", lastScanned: 1 });
+
+    store.upsertImportEdge(`${TEST_ROOT}/src/routes/api.ts`, `${TEST_ROOT}/src/core/index.ts`, ["core"]);
+    store.upsertImportEdge(`${TEST_ROOT}/src/services/user.ts`, `${TEST_ROOT}/src/core/index.ts`, ["core"]);
+    store.upsertImportEdge(`${TEST_ROOT}/src/tools/scan.ts`, `${TEST_ROOT}/src/core/index.ts`, ["core"]);
+    store.upsertImportEdge(`${TEST_ROOT}/src/core/index.ts`, `${TEST_ROOT}/src/feature/use-case.ts`, ["feature"]);
+
+    const boundaries = analyzeArchitecture(store, TEST_ROOT, 2, "strict");
+    const coreBoundary = boundaries.find(b => b.directoryPattern === "src/core");
+
+    expect(coreBoundary).toBeDefined();
+    expect(coreBoundary!.observedImports).toContain("src/feature");
+    expect(coreBoundary!.allowedImports).toContain("src/feature");
+    expect(coreBoundary!.forbiddenImports).not.toContain("src/feature");
+  });
 });
 
 describe("applyBoundaryOverrides", () => {
@@ -130,6 +151,37 @@ describe("applyBoundaryOverrides", () => {
     }];
 
     expect(applyBoundaryOverrides(inferred, [])).toEqual(inferred);
+  });
+});
+
+describe("suggestBoundaryOverrides", () => {
+  test("returns copyable overrides with advisory metadata", () => {
+    const suggestion = suggestBoundaryOverrides([
+      {
+        layerName: "src/routes",
+        directoryPattern: "src/routes",
+        allowedImports: ["src/services"],
+        forbiddenImports: ["src/db"],
+        observedImports: ["src/services"],
+        source: "inferred",
+        confidence: 0.72,
+        fileCount: 2,
+        lastUpdated: 1,
+      },
+    ]);
+
+    expect(suggestion.note).toContain("never become enforced automatically");
+    expect(suggestion.boundaryOverrides).toEqual([
+      {
+        layer: "src/routes",
+        allowedImports: ["src/services"],
+        forbiddenImports: ["src/db"],
+      },
+    ]);
+    expect(suggestion.suggestionMetadata[0]).toMatchObject({
+      layer: "src/routes",
+      confidence: "medium",
+    });
   });
 });
 

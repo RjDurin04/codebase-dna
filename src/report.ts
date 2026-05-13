@@ -36,8 +36,11 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   const contracts = store.getAllContracts();
   const importEdges = store.getAllImportEdges();
   const callEdges = store.getAllCallEdges();
+  const resolvedCallEdges = callEdges.filter((edge) => edge.targetFile && edge.targetSymbol);
+  const externalCallEdges = callEdges.filter((edge) => edge.resolution === "external");
   const latestBaseline = store.getLatestSnapshot(true);
   const latestSnapshot = store.getLatestSnapshot(false);
+  const latestFileScan = files.reduce((latest, file) => Math.max(latest, file.lastScanned), 0);
 
   const exportedContracts = contracts.filter((c) => c.exported);
   const lowConfidenceContracts = contracts
@@ -92,9 +95,10 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
     }
   }
   for (const edge of callEdges) {
-    const calleeLeaf = edge.calleeName.split(".").pop() ?? edge.calleeName;
-    if (internalSymbolAliases.has(edge.calleeName) || internalSymbolAliases.has(calleeLeaf)) {
-      calledCounts.set(edge.calleeName, (calledCounts.get(edge.calleeName) ?? 0) + 1);
+    const callee = edge.targetSymbol ?? edge.calleeName;
+    const calleeLeaf = callee.split(".").pop() ?? callee;
+    if (edge.targetSymbol || internalSymbolAliases.has(callee) || internalSymbolAliases.has(calleeLeaf)) {
+      calledCounts.set(callee, (calledCounts.get(callee) ?? 0) + 1);
     }
     const callerKey = `${edge.callerFile}::${edge.callerSymbol}`;
     callerFanout.set(callerKey, (callerFanout.get(callerKey) ?? 0) + 1);
@@ -113,6 +117,8 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   lines.push(`| Files tracked | ${files.length} |`);
   lines.push(`| Import edges | ${importEdges.length} |`);
   lines.push(`| Call edges | ${callEdges.length} |`);
+  lines.push(`| Resolved call edges | ${resolvedCallEdges.length} / ${callEdges.length} |`);
+  lines.push(`| External call edges | ${externalCallEdges.length} |`);
   lines.push(`| Conventions | ${conventions.length} |`);
   lines.push(`| Architectural layers | ${boundaries.length} |`);
   lines.push(`| Static contracts | ${contracts.length} |`);
@@ -120,6 +126,9 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   lines.push(`| Average contract confidence | ${averageConfidence(contracts)}% |`);
   lines.push(`| Latest baseline | ${formatSnapshotDate(latestBaseline?.createdAt)} |`);
   lines.push(`| Latest snapshot | ${formatSnapshotDate(latestSnapshot?.createdAt)} |`);
+  lines.push(`| Latest file-level analysis | ${formatSnapshotDate(latestFileScan)} |`);
+  lines.push("");
+  lines.push("Analysis freshness: file-level contract/import/call signals use each file's latest scan timestamp; conventions and inferred architecture are refreshed by full scans.");
   lines.push("");
 
   lines.push("## Conventions");
@@ -217,6 +226,8 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   if (callEdges.length === 0) {
     lines.push("No call edges discovered.");
   } else {
+    lines.push(`Resolved internal call targets: ${resolvedCallEdges.length}/${callEdges.length}. External calls: ${externalCallEdges.length}. Unresolved calls are still listed as static call sites, but they are lower-trust evidence.`);
+    lines.push("");
     lines.push("Most-called internal symbols:");
     if (calledCounts.size === 0) {
       lines.push("- none resolved");

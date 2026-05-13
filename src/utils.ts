@@ -43,6 +43,8 @@ export function detectLanguage(filePath: string): Language | null {
       return "javascript";
     case ".jsx":
       return "jsx";
+    case ".php":
+      return "php";
     default:
       return null;
   }

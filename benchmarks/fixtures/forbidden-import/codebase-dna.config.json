@@ -1,0 +1,13 @@
+{
+  "include": ["src/**/*.ts"],
+  "exclude": ["**/.codebase-dna/**"],
+  "layerDepth": 2,
+  "conventionThreshold": 0.5,
+  "boundaryOverrides": [
+    {
+      "layer": "src/routes",
+      "allowedImports": ["src/services", "src/utils"],
+      "forbiddenImports": ["src/db"]
+    }
+  ]
+}

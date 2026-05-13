@@ -3,7 +3,7 @@
  */
 
 /** Supported languages for analysis */
-export type Language = "typescript" | "javascript" | "tsx" | "jsx";
+export type Language = "typescript" | "javascript" | "tsx" | "jsx" | "php";
 
 /** A tracked source file */
 export interface TrackedFile {
@@ -75,6 +75,9 @@ export interface CallEdge {
   calleeKind: "identifier" | "member" | "new" | "dynamic";
   line: number;
   confidence: number;
+  targetFile?: string | null;
+  targetSymbol?: string | null;
+  resolution?: "local" | "import" | "param-type" | "self" | "local-alias" | "external" | "unresolved";
 }
 
 /** Static contract signals for a function or method */

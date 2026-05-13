@@ -15,9 +15,12 @@ export function registerContextTool(
       try {
         const conventions = store.getAllConventions();
         const boundaries = store.getAllBoundaries();
+        const files = store.getAllFiles();
+        const latestFileScan = files.reduce((latest, file) => Math.max(latest, file.lastScanned), 0);
 
         let text = "# Codebase DNA Context\n\n";
         text += "This is the auto-discovered context for this project. Treat inferred architecture as advisory unless it is marked ENFORCED.\n\n";
+        text += `Analysis freshness: ${latestFileScan > 0 ? new Date(latestFileScan).toISOString() : "no file-level scan recorded"}; conventions and inferred architecture refresh on full scans.\n\n`;
 
         text += "## Conventions\n";
         if (conventions.length === 0) {

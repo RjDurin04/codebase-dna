@@ -19,6 +19,7 @@ import { registerContextTool } from "./tools/context.js";
 import { registerAcceptBaselineTool } from "./tools/accept-baseline.js";
 import { registerReportTool } from "./tools/report.js";
 import { registerCallGraphTools } from "./tools/call-graph.js";
+import { registerSuggestBoundariesTool } from "./tools/suggest-boundaries.js";
 
 export class DnaMcpServer {
   private server: McpServer;
@@ -29,7 +30,7 @@ export class DnaMcpServer {
   ) {
     this.server = new McpServer({
       name: "codebase-dna",
-      version: "1.0.0",
+      version: "1.2.0",
     });
 
     this.registerTools();
@@ -47,6 +48,7 @@ export class DnaMcpServer {
     registerAcceptBaselineTool(this.server, this.config, this.store);
     registerReportTool(this.server, this.store, this.config);
     registerCallGraphTools(this.server, this.store, this.config);
+    registerSuggestBoundariesTool(this.server, this.store, this.config);
   }
 
   /** Connect the stdio transport and start listening */

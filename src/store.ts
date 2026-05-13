@@ -119,6 +119,9 @@ export class Store {
           callee_kind TEXT NOT NULL,
           line INTEGER NOT NULL,
           confidence REAL NOT NULL DEFAULT 0.5,
+          target_file TEXT,
+          target_symbol TEXT,
+          resolution TEXT NOT NULL DEFAULT 'unresolved',
           PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
         );
 
@@ -184,12 +187,32 @@ export class Store {
           callee_kind TEXT NOT NULL,
           line INTEGER NOT NULL,
           confidence REAL NOT NULL DEFAULT 0.5,
+          target_file TEXT,
+          target_symbol TEXT,
+          resolution TEXT NOT NULL DEFAULT 'unresolved',
           PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
         );
         CREATE INDEX IF NOT EXISTS idx_call_caller ON call_edges(caller_symbol);
         CREATE INDEX IF NOT EXISTS idx_call_callee ON call_edges(callee_name);
       `);
       this.db.pragma("user_version = 3");
+    }
+
+    // Version 4: Add optional resolved call graph targets.
+    if (currentVersion < 4) {
+      const callColumns = this.db.pragma("table_info(call_edges)") as Array<{ name: string }>;
+      const callColumnNames = new Set(callColumns.map((c) => c.name));
+      if (!callColumnNames.has("target_file")) {
+        this.db.exec("ALTER TABLE call_edges ADD COLUMN target_file TEXT");
+      }
+      if (!callColumnNames.has("target_symbol")) {
+        this.db.exec("ALTER TABLE call_edges ADD COLUMN target_symbol TEXT");
+      }
+      if (!callColumnNames.has("resolution")) {
+        this.db.exec("ALTER TABLE call_edges ADD COLUMN resolution TEXT NOT NULL DEFAULT 'unresolved'");
+      }
+      this.db.exec("CREATE INDEX IF NOT EXISTS idx_call_target_symbol ON call_edges(target_symbol)");
+      this.db.pragma("user_version = 4");
     }
   }
 
@@ -469,15 +492,20 @@ export class Store {
   upsertCallEdge(edge: CallEdge): void {
     this.db
       .prepare(
-        `INSERT INTO call_edges (caller_file, caller_symbol, callee_name, callee_kind, line, confidence)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO call_edges (caller_file, caller_symbol, callee_name, callee_kind,
+          line, confidence, target_file, target_symbol, resolution)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(caller_file, caller_symbol, callee_name, line) DO UPDATE SET
-          callee_kind=?, confidence=?`
+          callee_kind=?, confidence=?, target_file=?, target_symbol=?, resolution=?`
       )
       .run(
         edge.callerFile, edge.callerSymbol, edge.calleeName,
         edge.calleeKind, edge.line, edge.confidence,
-        edge.calleeKind, edge.confidence
+        edge.targetFile ?? null, edge.targetSymbol ?? null,
+        edge.resolution ?? "unresolved",
+        edge.calleeKind, edge.confidence,
+        edge.targetFile ?? null, edge.targetSymbol ?? null,
+        edge.resolution ?? "unresolved"
       );
   }
 
@@ -494,8 +522,15 @@ export class Store {
 
   getCallers(calleeName: string): CallEdge[] {
     const rows = this.db
-      .prepare("SELECT * FROM call_edges WHERE callee_name = ? OR callee_name LIKE ? ORDER BY caller_file, caller_symbol, line")
-      .all(calleeName, `%.${calleeName}`) as any[];
+      .prepare(
+        `SELECT * FROM call_edges
+         WHERE target_symbol = ?
+            OR target_symbol LIKE ?
+            OR callee_name = ?
+            OR callee_name LIKE ?
+         ORDER BY caller_file, caller_symbol, line`
+      )
+      .all(calleeName, `%.${calleeName}`, calleeName, `%.${calleeName}`) as any[];
     return rows.map((r) => this.rowToCallEdge(r));
   }
 
@@ -516,6 +551,9 @@ export class Store {
       calleeKind: r.callee_kind,
       line: r.line,
       confidence: typeof r.confidence === "number" ? r.confidence : 0.5,
+      targetFile: r.target_file ?? null,
+      targetSymbol: r.target_symbol ?? null,
+      resolution: r.resolution ?? "unresolved",
     };
   }
 

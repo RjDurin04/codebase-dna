@@ -5,6 +5,18 @@ import type { Store } from "../store.js";
 import type { DnaConfig } from "../types.js";
 import { normalizePath } from "../utils.js";
 
+export function formatContractMarkdown(contract: ReturnType<Store["getContracts"]>[number]): string {
+  return `## Contract for \`${contract.symbolName}\` (${contract.symbolKind})\n` +
+    `File: \`${contract.filePath}\`\n` +
+    `Signature: \`${contract.signature}\`\n` +
+    `Confidence: ${Math.round((contract.confidence ?? 0.7) * 100)}% (${contract.provenance ?? "heuristic"} static extraction)\n\n` +
+    `### Static Behavior Signals\n` +
+    `- **Side Effects**: ${contract.sideEffects.length > 0 ? contract.sideEffects.join(", ") : "No side effects detected by static heuristics"}\n` +
+    `- **Throws**: ${contract.throws.length > 0 ? contract.throws.join(", ") : "No explicit throw detected by static analysis"}\n` +
+    `- **Guard Clauses (Early Returns)**: \n` +
+    (contract.guards.length > 0 ? contract.guards.map((g) => `  - \`if (${g})\``).join("\n") : "  - No early-return guards detected by static analysis");
+}
+
 export function registerContractTool(server: McpServer, store: Store, config: DnaConfig): void {
   server.tool(
     "dna_contract",
@@ -31,17 +43,7 @@ export function registerContractTool(server: McpServer, store: Store, config: Dn
           return { content: [{ type: "text", text: `No contract found for symbol '${symbolName}'` }] };
         }
 
-        const text = contracts.map(contract => 
-          `## Contract for \`${contract.symbolName}\` (${contract.symbolKind})\n` +
-          `File: \`${contract.filePath}\`\n` +
-          `Signature: \`${contract.signature}\`\n` +
-          `Confidence: ${Math.round((contract.confidence ?? 0.7) * 100)}% (${contract.provenance ?? "heuristic"} static extraction)\n\n` +
-          `### Expected Behavior\n` +
-          `- **Side Effects**: ${contract.sideEffects.length > 0 ? contract.sideEffects.join(", ") : "Pure (No side effects)"}\n` +
-          `- **Throws**: ${contract.throws.length > 0 ? contract.throws.join(", ") : "Does not explicitly throw"}\n` +
-          `- **Guard Clauses (Early Returns)**: \n` +
-          (contract.guards.length > 0 ? contract.guards.map((g) => `  - \`if (${g})\``).join("\n") : "  - None")
-        ).join("\n\n---\n\n");
+        const text = contracts.map(formatContractMarkdown).join("\n\n---\n\n");
 
         return { content: [{ type: "text", text }] };
       } catch (err: any) {

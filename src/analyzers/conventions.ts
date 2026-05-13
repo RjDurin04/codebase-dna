@@ -5,7 +5,7 @@
 import { basename, extname } from "node:path";
 import type { ParseResult } from "../parser.js";
 import type { Convention, ConventionCategory } from "../types.js";
-import { detectNamingStyle, now } from "../utils.js";
+import { detectLanguage, detectNamingStyle, now } from "../utils.js";
 
 /** Accumulator for counting pattern variants across many files */
 interface PatternCounter {
@@ -65,6 +65,8 @@ export function accumulateFile(
   filePath: string,
   namingExemptions?: string[]
 ): void {
+  const language = detectLanguage(filePath);
+
   // File naming
   const fileName = basename(filePath, extname(filePath));
   const fileStyle = detectNamingStyle(fileName, namingExemptions);
@@ -80,8 +82,11 @@ export function accumulateFile(
         addCount(acc.variableNaming, style, { file: filePath, code: v.name, line: v.line });
       }
     }
-    // Variable declaration kind (const vs let vs var)
-    addCount(acc.variableDecls, v.kind, { file: filePath, code: `${v.kind} ${v.name}`, line: v.line });
+    // Variable declaration kind (const vs let vs var). PHP variables do not
+    // have comparable declaration keywords, so they only contribute naming.
+    if (language !== "php") {
+      addCount(acc.variableDecls, v.kind, { file: filePath, code: `${v.kind} ${v.name}`, line: v.line });
+    }
   }
 
   // Function naming
