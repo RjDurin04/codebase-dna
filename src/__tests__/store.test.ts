@@ -100,10 +100,16 @@ describe("Store call graph", () => {
       calleeKind: "identifier",
       line: 3,
       confidence: 0.85,
+      targetFile: "/validation.ts",
+      targetSymbol: "validateInput",
+      resolution: "import",
     });
 
-    expect(store.getCallees("handler").map(e => e.calleeName)).toContain("validate");
-    expect(store.getCallers("validate").map(e => e.callerSymbol)).toContain("handler");
+    const callees = store.getCallees("handler");
+    expect(callees.map(e => e.calleeName)).toContain("validate");
+    expect(callees[0].targetSymbol).toBe("validateInput");
+    expect(callees[0].resolution).toBe("import");
+    expect(store.getCallers("validateInput").map(e => e.callerSymbol)).toContain("handler");
   });
 
   test("call edge cleanup follows file removal", () => {

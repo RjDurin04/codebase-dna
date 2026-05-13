@@ -247,7 +247,7 @@ export function diffContracts(
           symbolName: curr.symbolName,
           filePath: curr.filePath,
           type: "new_guard",
-          detail: `New guard clause added: if (${g}) — may change expected behavior`,
+          detail: `New guard clause added: if (${g}) — may change statically detected control flow`,
         });
       }
     }

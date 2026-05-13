@@ -1,6 +1,8 @@
 import { expect, test, describe } from "vitest";
 import { normalizePath } from "../utils.js";
 import { detectNamingStyle } from "../utils.js";
+import { formatContractMarkdown } from "../tools/contract.js";
+import type { BehavioralContract } from "../types.js";
 
 describe("Path traversal guard logic", () => {
   function isInsideRoot(absPath: string, rootDir: string): boolean {
@@ -52,5 +54,33 @@ describe("detectNamingStyle", () => {
     expect(detectNamingStyle("utils")).toBe("unknown");
     expect(detectNamingStyle("store")).toBe("unknown");
     expect(detectNamingStyle("config")).toBe("unknown");
+  });
+});
+
+describe("formatContractMarkdown", () => {
+  test("uses uncertainty wording for absent side effects and runtime behavior", () => {
+    const contract: BehavioralContract = {
+      filePath: "/project/src/pure.ts",
+      symbolName: "formatName",
+      symbolKind: "function",
+      exported: true,
+      params: [],
+      returnType: "string",
+      throws: [],
+      sideEffects: [],
+      guards: [],
+      signature: "formatName(): string",
+      hash: "abc",
+      confidence: 0.78,
+      provenance: "heuristic",
+      lastUpdated: 1,
+    };
+
+    const markdown = formatContractMarkdown(contract);
+
+    expect(markdown).toContain("### Static Behavior Signals");
+    expect(markdown).toContain("No side effects detected by static heuristics");
+    expect(markdown).not.toContain("Pure (No side effects)");
+    expect(markdown).not.toContain("### Expected Behavior");
   });
 });

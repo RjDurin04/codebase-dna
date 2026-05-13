@@ -74,6 +74,8 @@ describe("generateDnaReport", () => {
     const report = generateDnaReport(store, config);
 
     expect(report).toContain("# Codebase DNA Report");
+    expect(report).toContain("static signal, not a proof of runtime behavior");
+    expect(report).toContain("extracted heuristically from AST structure");
     expect(report).toContain("naming_functions");
     expect(report).toContain("getUser(): Promise<User>");
     expect(report).toContain("`database`");

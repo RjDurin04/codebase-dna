@@ -7,6 +7,7 @@ import stripJsonComments from "strip-json-comments";
 import { resolve, dirname } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { parseFile } from "./parser.js";
+import type { ParsedCall, ParsedFunction, ParsedImportBinding, ParseResult } from "./parser.js";
 import { Store } from "./store.js";
 import {
   createAccumulator,
@@ -30,7 +31,18 @@ export interface ScanResult {
   boundariesFound: number;
   contractsFound: number;
   callEdgesFound: number;
+  resolvedCallEdgesFound: number;
+  externalCallEdgesFound: number;
   durationMs: number;
+}
+
+export interface FileSignalScanResult {
+  filePath: string;
+  contractsFound: number;
+  importEdgesFound: number;
+  callEdgesFound: number;
+  skipped: boolean;
+  reason?: string;
 }
 
 /** Run a full codebase scan */
@@ -46,6 +58,8 @@ export async function fullScan(
   // to these config files are picked up each scan cycle
   tsConfigCache.clear();
   packageImportsCache.clear();
+  composerAutoloadCache.clear();
+  exportParseCache.clear();
 
   // Step 1: Discover files
   const patterns = config.include.map((p) =>
@@ -106,9 +120,12 @@ export async function fullScan(
     // Accumulate conventions
     accumulateFile(conventionAcc, parseResult, filePath, config.namingExemptions);
 
-    // Extract and store import edges
+    // Extract and store import edges. Keep resolved import bindings so call
+    // graph entries can point to concrete internal target symbols when static
+    // evidence is available.
     store.clearImportsForFile(filePath);
     const tsConfigPaths = getTsConfigPaths(config.rootDir);
+    const importBindings = new Map<string, ImportBindingTarget>();
     for (const imp of parseResult.imports) {
       // Skip type-only imports — they don't create runtime dependencies
       // and should not influence architectural boundary inference
@@ -117,11 +134,27 @@ export async function fullScan(
       const isRelative = imp.source.startsWith(".");
       const isSubpath = imp.source.startsWith("#");
       const isAlias = config.aliasPatterns.some((p) => imp.source.startsWith(p)) || Array.from(tsConfigPaths.keys()).some(p => imp.source === p || imp.source.startsWith(p + "/"));
-      if (isRelative || isAlias || isSubpath) {
+      const isPhpNamespace = language === "php" && imp.source.includes("\\");
+      if (isRelative || isAlias || isSubpath || isPhpNamespace) {
         // Resolve relative or aliased imports
         const resolvedTarget = resolveImportPath(filePath, imp.source, config.rootDir, config.aliasPatterns, config.aliasSourceDirs);
-        if (resolvedTarget && !resolvedTarget.includes("node_modules")) {
+        if (resolvedTarget && !resolvedTarget.includes("node_modules") && !resolvedTarget.includes("/vendor/")) {
           store.upsertImportEdge(filePath, resolvedTarget, imp.specifiers);
+          for (const binding of imp.bindings ?? []) {
+            importBindings.set(binding.local, resolveImportedBinding(config, binding, resolvedTarget));
+          }
+        }
+      }
+      if (!isRelative && !isAlias && !isSubpath && !isPhpNamespace) {
+        for (const binding of imp.bindings ?? []) {
+          importBindings.set(binding.local, {
+            imported: binding.imported,
+            local: binding.local,
+            kind: binding.kind,
+            targetFile: null,
+            external: true,
+            source: imp.source,
+          });
         }
       }
     }
@@ -135,12 +168,13 @@ export async function fullScan(
       contractCount++;
     }
 
+    const callResolutionContext = createCallResolutionContext(filePath, parseResult, importBindings);
     for (const fn of parseResult.functions) {
-      storeFunctionCalls(store, filePath, fn.name, fn.calls);
+      storeFunctionCalls(store, filePath, fn.name, fn, callResolutionContext);
     }
     for (const cls of parseResult.classes) {
       for (const method of cls.methods) {
-        storeFunctionCalls(store, filePath, `${cls.name}.${method.name}`, method.calls);
+        storeFunctionCalls(store, filePath, `${cls.name}.${method.name}`, method, callResolutionContext, cls.name);
       }
     }
   }
@@ -188,24 +222,438 @@ export async function fullScan(
   }
   }); // End transaction
 
+  const callEdges = store.getAllCallEdges();
+  const resolvedCallEdges = callEdges.filter((edge) => edge.targetFile && edge.targetSymbol);
+  const externalCallEdges = callEdges.filter((edge) => edge.resolution === "external");
+
   return {
     filesScanned: filePaths.length,
     conventionsFound: conventions.length,
     boundariesFound: boundaries.length,
     contractsFound: contractCount,
-    callEdgesFound: store.getAllCallEdges().length,
+    callEdgesFound: callEdges.length,
+    resolvedCallEdgesFound: resolvedCallEdges.length,
+    externalCallEdgesFound: externalCallEdges.length,
     durationMs: Date.now() - startTime,
   };
+}
+
+/** Update per-file static signals without recalculating statistical project-wide analyses. */
+export function scanFileStaticSignals(
+  config: DnaConfig,
+  store: Store,
+  filePath: string
+): FileSignalScanResult {
+  const normalizedPath = normalizePath(filePath);
+  const language = detectLanguage(normalizedPath);
+  if (!language) {
+    return {
+      filePath: normalizedPath,
+      contractsFound: 0,
+      importEdgesFound: 0,
+      callEdgesFound: 0,
+      skipped: true,
+      reason: "unsupported file type",
+    };
+  }
+
+  const fileData = readFileWithHash(normalizedPath);
+  if (!fileData) {
+    store.removeFile(normalizedPath);
+    return {
+      filePath: normalizedPath,
+      contractsFound: 0,
+      importEdgesFound: 0,
+      callEdgesFound: 0,
+      skipped: true,
+      reason: "file missing",
+    };
+  }
+
+  const byteSize = Buffer.byteLength(fileData.content, "utf-8");
+  if (byteSize > config.maxFileSize) {
+    return {
+      filePath: normalizedPath,
+      contractsFound: 0,
+      importEdgesFound: 0,
+      callEdgesFound: 0,
+      skipped: true,
+      reason: "file exceeds maxFileSize",
+    };
+  }
+
+  const parseResult = parseFile(fileData.content, language, normalizedPath);
+  let importEdgesFound = 0;
+  let contractsFound = 0;
+  let callEdgesFound = 0;
+
+  store.transaction(() => {
+    store.upsertFile({
+      path: normalizedPath,
+      hash: fileData.hash,
+      language,
+      lastScanned: now(),
+    });
+
+    store.clearImportsForFile(normalizedPath);
+    const tsConfigPaths = getTsConfigPaths(config.rootDir);
+    const importBindings = new Map<string, ImportBindingTarget>();
+    for (const imp of parseResult.imports) {
+      if (imp.isTypeOnly) continue;
+
+      const isRelative = imp.source.startsWith(".");
+      const isSubpath = imp.source.startsWith("#");
+      const isAlias = config.aliasPatterns.some((p) => imp.source.startsWith(p)) || Array.from(tsConfigPaths.keys()).some(p => imp.source === p || imp.source.startsWith(p + "/"));
+      const isPhpNamespace = language === "php" && imp.source.includes("\\");
+      if (isRelative || isAlias || isSubpath || isPhpNamespace) {
+        const resolvedTarget = resolveImportPath(normalizedPath, imp.source, config.rootDir, config.aliasPatterns, config.aliasSourceDirs);
+        if (resolvedTarget && !resolvedTarget.includes("node_modules") && !resolvedTarget.includes("/vendor/")) {
+          store.upsertImportEdge(normalizedPath, resolvedTarget, imp.specifiers);
+          importEdgesFound++;
+          for (const binding of imp.bindings ?? []) {
+            importBindings.set(binding.local, resolveImportedBinding(config, binding, resolvedTarget));
+          }
+        }
+      }
+      if (!isRelative && !isAlias && !isSubpath && !isPhpNamespace) {
+        for (const binding of imp.bindings ?? []) {
+          importBindings.set(binding.local, {
+            imported: binding.imported,
+            local: binding.local,
+            kind: binding.kind,
+            targetFile: null,
+            external: true,
+            source: imp.source,
+          });
+        }
+      }
+    }
+
+    store.clearContractsForFile(normalizedPath);
+    store.clearCallEdgesForFile(normalizedPath);
+    const contracts = extractContracts(parseResult, normalizedPath);
+    for (const contract of contracts) {
+      store.upsertContract(contract);
+      contractsFound++;
+    }
+
+    const callResolutionContext = createCallResolutionContext(normalizedPath, parseResult, importBindings);
+    for (const fn of parseResult.functions) {
+      callEdgesFound += storeFunctionCalls(store, normalizedPath, fn.name, fn, callResolutionContext);
+    }
+    for (const cls of parseResult.classes) {
+      for (const method of cls.methods) {
+        callEdgesFound += storeFunctionCalls(store, normalizedPath, `${cls.name}.${method.name}`, method, callResolutionContext, cls.name);
+      }
+    }
+  });
+
+  return {
+    filePath: normalizedPath,
+    contractsFound,
+    importEdgesFound,
+    callEdgesFound,
+    skipped: false,
+  };
+}
+
+interface ImportBindingTarget {
+  imported: string;
+  local: string;
+  kind: "default" | "named" | "namespace";
+  targetFile: string | null;
+  external?: boolean;
+  source?: string;
+}
+
+interface CallResolutionContext {
+  filePath: string;
+  importBindings: Map<string, ImportBindingTarget>;
+  localFunctions: Set<string>;
+  localClasses: Set<string>;
+}
+
+function getParseResultForFile(filePath: string): ParseResult | null {
+  if (exportParseCache.has(filePath)) return exportParseCache.get(filePath)!;
+
+  const language = detectLanguage(filePath);
+  const fileData = readFileWithHash(filePath);
+  if (!language || !fileData) {
+    exportParseCache.set(filePath, null);
+    return null;
+  }
+
+  const parseResult = parseFile(fileData.content, language, filePath);
+  exportParseCache.set(filePath, parseResult);
+  return parseResult;
+}
+
+function resolveImportedBinding(
+  config: DnaConfig,
+  binding: ParsedImportBinding,
+  targetFile: string,
+  seen: Set<string> = new Set()
+): ImportBindingTarget {
+  const cacheKey = `${targetFile}::${binding.imported}`;
+  if (seen.has(cacheKey)) {
+    return { ...binding, targetFile };
+  }
+  seen.add(cacheKey);
+
+  const parseResult = getParseResultForFile(targetFile);
+  if (!parseResult) return { ...binding, targetFile };
+
+  const matchingLocalExport = parseResult.exports.find((exp) =>
+    !exp.source &&
+    (exp.name === binding.imported || (binding.imported === "default" && exp.kind === "default"))
+  );
+  if (matchingLocalExport) {
+    return {
+      ...binding,
+      imported: matchingLocalExport.local ?? matchingLocalExport.name,
+      targetFile,
+    };
+  }
+
+  for (const exp of parseResult.exports) {
+    if (!exp.source) continue;
+    if (exp.name !== binding.imported && exp.name !== "*") continue;
+
+    const resolvedTarget = resolveImportPath(targetFile, exp.source, config.rootDir, config.aliasPatterns, config.aliasSourceDirs);
+    if (!resolvedTarget || resolvedTarget.includes("node_modules") || resolvedTarget.includes("/vendor/")) {
+      continue;
+    }
+
+    const forwardedBinding: ParsedImportBinding = {
+      ...binding,
+      imported: exp.name === "*" ? binding.imported : (exp.local ?? binding.imported),
+    };
+    return resolveImportedBinding(config, forwardedBinding, resolvedTarget, seen);
+  }
+
+  return { ...binding, targetFile };
+}
+
+function createCallResolutionContext(
+  filePath: string,
+  parseResult: ReturnType<typeof parseFile>,
+  importBindings: Map<string, ImportBindingTarget>
+): CallResolutionContext {
+  return {
+    filePath,
+    importBindings,
+    localFunctions: new Set(parseResult.functions.map((fn) => fn.name)),
+    localClasses: new Set(parseResult.classes.map((cls) => cls.name)),
+  };
+}
+
+function leafTypeName(typeName: string | null): string | null {
+  if (!typeName) return null;
+  const firstUnionMember = typeName.split("|")[0]?.trim();
+  if (!firstUnionMember) return null;
+  const withoutNullable = firstUnionMember.replace(/^\?/, "");
+  const withoutArray = withoutNullable.replace(/\[\]$/, "");
+  const withoutGeneric = withoutArray.replace(/<.*>$/, "");
+  const leaf = withoutGeneric.split(/[\\.]/).pop();
+  return leaf && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(leaf) ? leaf : null;
+}
+
+function importedSymbolName(binding: ImportBindingTarget): string {
+  return binding.imported === "default" ? binding.local : binding.imported;
+}
+
+function splitMemberCall(callee: string): { root: string; member: string } | null {
+  const dotIndex = callee.indexOf(".");
+  const staticIndex = callee.indexOf("::");
+  const index = dotIndex >= 0 ? dotIndex : staticIndex;
+  if (index < 0) return null;
+  const separatorLength = staticIndex >= 0 && staticIndex === index ? 2 : 1;
+  const root = callee.slice(0, index);
+  const member = callee.slice(index + separatorLength);
+  return root && member ? { root, member } : null;
+}
+
+function isDirectMemberName(member: string): boolean {
+  return !member.includes(".") && !member.includes("::");
+}
+
+const EXTERNAL_GLOBAL_ROOTS = new Set([
+  "Array",
+  "Boolean",
+  "Buffer",
+  "Date",
+  "JSON",
+  "Math",
+  "Number",
+  "Object",
+  "Promise",
+  "Reflect",
+  "RegExp",
+  "String",
+  "console",
+  "document",
+  "globalThis",
+  "process",
+  "setInterval",
+  "setTimeout",
+  "window",
+]);
+
+function callTargetFromBinding(
+  binding: ImportBindingTarget,
+  targetSymbol: string
+): { targetFile: string | null; targetSymbol: string | null; resolution: "import" | "external" } {
+  if (binding.external) {
+    return {
+      targetFile: null,
+      targetSymbol,
+      resolution: "external",
+    };
+  }
+
+  return {
+    targetFile: binding.targetFile,
+    targetSymbol,
+    resolution: "import",
+  };
+}
+
+function resolveTypedMemberTarget(
+  typeName: string,
+  memberName: string,
+  context: CallResolutionContext,
+  resolution: "param-type" | "local-alias"
+): { targetFile: string | null; targetSymbol: string | null; resolution: "param-type" | "local-alias" | "external" } | null {
+  const typeLeaf = leafTypeName(typeName) ?? typeName;
+  const typeImport = context.importBindings.get(typeLeaf);
+  if (typeImport) {
+    const targetSymbol = `${importedSymbolName(typeImport)}.${memberName}`;
+    if (typeImport.external) {
+      return { targetFile: null, targetSymbol, resolution: "external" };
+    }
+    return {
+      targetFile: typeImport.targetFile,
+      targetSymbol,
+      resolution,
+    };
+  }
+
+  if (context.localClasses.has(typeLeaf)) {
+    return {
+      targetFile: context.filePath,
+      targetSymbol: `${typeLeaf}.${memberName}`,
+      resolution,
+    };
+  }
+
+  return null;
+}
+
+function resolveCallTarget(
+  call: ParsedCall,
+  fn: ParsedFunction,
+  context: CallResolutionContext,
+  className?: string
+): { targetFile: string | null; targetSymbol: string | null; resolution: "local" | "import" | "param-type" | "self" | "local-alias" | "external" | "unresolved" } {
+  const paramTypes = new Map<string, string>();
+  for (const param of fn.params) {
+    const cleanName = param.name.replace(/^\.\.\./, "");
+    const cleanType = leafTypeName(param.type);
+    if (cleanName && cleanType) paramTypes.set(cleanName, cleanType);
+  }
+  const localTypeAliases = new Map<string, string>();
+  for (const alias of fn.localTypeAliases) {
+    const cleanType = leafTypeName(alias.typeName);
+    if (cleanType) localTypeAliases.set(alias.name, cleanType);
+  }
+
+  if (call.kind === "identifier" || call.kind === "new") {
+    const binding = context.importBindings.get(call.callee);
+    if (binding) {
+      return callTargetFromBinding(binding, importedSymbolName(binding));
+    }
+
+    if (context.localFunctions.has(call.callee) || context.localClasses.has(call.callee)) {
+      return {
+        targetFile: context.filePath,
+        targetSymbol: call.callee,
+        resolution: "local",
+      };
+    }
+
+    if (EXTERNAL_GLOBAL_ROOTS.has(call.callee)) {
+      return {
+        targetFile: null,
+        targetSymbol: call.callee,
+        resolution: "external",
+      };
+    }
+  }
+
+  const member = splitMemberCall(call.callee);
+  if (!member) {
+    return { targetFile: null, targetSymbol: null, resolution: "unresolved" };
+  }
+
+  const importedRoot = context.importBindings.get(member.root);
+  if (importedRoot && isDirectMemberName(member.member)) {
+    const targetSymbol = importedRoot.kind === "namespace"
+      ? member.member
+      : `${importedSymbolName(importedRoot)}.${member.member}`;
+    return callTargetFromBinding(importedRoot, targetSymbol);
+  }
+
+  if (member.root === "this" && className && isDirectMemberName(member.member)) {
+    return {
+      targetFile: context.filePath,
+      targetSymbol: `${className}.${member.member}`,
+      resolution: "self",
+    };
+  }
+
+  if (context.localClasses.has(member.root) && isDirectMemberName(member.member)) {
+    return {
+      targetFile: context.filePath,
+      targetSymbol: `${member.root}.${member.member}`,
+      resolution: "local",
+    };
+  }
+
+  const paramType = paramTypes.get(member.root);
+  if (paramType && isDirectMemberName(member.member)) {
+    const target = resolveTypedMemberTarget(paramType, member.member, context, "param-type");
+    if (target) return target;
+  }
+
+  const localAliasType = localTypeAliases.get(member.root);
+  if (localAliasType && isDirectMemberName(member.member)) {
+    const target = resolveTypedMemberTarget(localAliasType, member.member, context, "local-alias");
+    if (target) return target;
+  }
+
+  if (EXTERNAL_GLOBAL_ROOTS.has(member.root)) {
+    return {
+      targetFile: null,
+      targetSymbol: call.callee,
+      resolution: "external",
+    };
+  }
+
+  return { targetFile: null, targetSymbol: null, resolution: "unresolved" };
 }
 
 function storeFunctionCalls(
   store: Store,
   filePath: string,
   callerSymbol: string,
-  calls: Array<{ callee: string; kind: "identifier" | "member" | "new" | "dynamic"; line: number; confidence: number }>
-): void {
-  for (const call of calls) {
+  fn: ParsedFunction,
+  context: CallResolutionContext,
+  className?: string
+): number {
+  let count = 0;
+  for (const call of fn.calls) {
     if (!call.callee || call.callee === "dynamic") continue;
+    const target = resolveCallTarget(call, fn, context, className);
     store.upsertCallEdge({
       callerFile: filePath,
       callerSymbol,
@@ -213,8 +661,11 @@ function storeFunctionCalls(
       calleeKind: call.kind,
       line: call.line,
       confidence: call.confidence,
+      ...target,
     });
+    count++;
   }
+  return count;
 }
 
 // Note: scanSingleFile was removed — it was deprecated in favor of fullScan.
@@ -224,12 +675,16 @@ function storeFunctionCalls(
 /** Cached tsconfig / jsconfig path maps keyed by rootDir. Evicted after 50 entries to prevent leaks. */
 const tsConfigCache = new Map<string, Map<string, string>>();
 const packageImportsCache = new Map<string, Map<string, string>>();
+const composerAutoloadCache = new Map<string, Map<string, string[]>>();
+const exportParseCache = new Map<string, ParseResult | null>();
 const MAX_CACHE_SIZE = 50;
 
 /** Clear import resolution caches. Exported for testing. */
 export function clearImportCaches(): void {
   tsConfigCache.clear();
   packageImportsCache.clear();
+  composerAutoloadCache.clear();
+  exportParseCache.clear();
 }
 
 function evictIfNeeded(cache: Map<string, unknown>): void {
@@ -335,6 +790,68 @@ function getPackageImports(rootDir: string): Map<string, string> {
   return map;
 }
 
+function addComposerPsr4Entry(map: Map<string, string[]>, prefix: string, targets: string | string[]): void {
+  const dirs = Array.isArray(targets) ? targets : [targets];
+  const normalizedPrefix = prefix.replace(/^\\+/, "");
+  const existing = map.get(normalizedPrefix) ?? [];
+  for (const dir of dirs) {
+    if (typeof dir === "string" && !existing.includes(dir)) {
+      existing.push(dir);
+    }
+  }
+  map.set(normalizedPrefix, existing);
+}
+
+function getComposerAutoload(rootDir: string): Map<string, string[]> {
+  if (composerAutoloadCache.has(rootDir)) return composerAutoloadCache.get(rootDir)!;
+  const map = new Map<string, string[]>();
+  const path = resolve(rootDir, "composer.json");
+
+  if (existsSync(path)) {
+    try {
+      const raw = readFileSync(path, "utf-8");
+      const composer = JSON.parse(raw);
+      for (const section of [composer?.autoload, composer?.["autoload-dev"]]) {
+        const psr4 = section?.["psr-4"] as Record<string, string | string[]> | undefined;
+        if (!psr4) continue;
+        for (const [prefix, targets] of Object.entries(psr4)) {
+          addComposerPsr4Entry(map, prefix, targets);
+        }
+      }
+    } catch {
+      // ignore malformed composer.json
+    }
+  }
+
+  // Laravel's conventional app namespace still works even before composer.json
+  // has been customized or in small fixtures that omit it.
+  if (!map.has("App\\")) {
+    addComposerPsr4Entry(map, "App\\", "app/");
+  }
+
+  evictIfNeeded(composerAutoloadCache);
+  composerAutoloadCache.set(rootDir, map);
+  return map;
+}
+
+function resolvePhpNamespace(rootDir: string, importSource: string): string | null {
+  const className = importSource.replace(/^\\+/, "");
+  if (!className.includes("\\")) return null;
+
+  const autoload = getComposerAutoload(rootDir);
+  const entries = [...autoload.entries()].sort((a, b) => b[0].length - a[0].length);
+  for (const [prefix, dirs] of entries) {
+    if (!className.startsWith(prefix)) continue;
+    const relativeClass = className.slice(prefix.length).replace(/\\/g, "/");
+    for (const dir of dirs) {
+      const candidate = resolve(rootDir, dir, `${relativeClass}.php`);
+      if (existsSync(candidate)) return normalizePath(candidate);
+    }
+  }
+
+  return null;
+}
+
 /** Resolve a relative import path to an absolute file path */
 export function resolveImportPath(
   fromFile: string,
@@ -345,6 +862,9 @@ export function resolveImportPath(
 ): string | null {
   const tsConfigPaths = getTsConfigPaths(rootDir);
   const packageImports = getPackageImports(rootDir);
+
+  const phpNamespaceTarget = resolvePhpNamespace(rootDir, importSource);
+  if (phpNamespaceTarget) return phpNamespaceTarget;
 
   // Handle Node.js subpath imports and self-referencing exports
   let mapped = packageImports.get(importSource);
@@ -365,8 +885,8 @@ export function resolveImportPath(
   if (mapped) {
     const base = resolve(rootDir, mapped);
     const extensions = [
-      ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-      "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"
+      ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
+      "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs", "/index.php"
     ];
     for (const ext of extensions) {
       if (existsSync(base + ext)) return normalizePath(base + ext);
@@ -408,8 +928,8 @@ export function resolveImportPath(
         const probeDirs = aliasSourceDirs ?? [".", "src", "lib", "app"];
 
         const extensions = [
-          ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-          "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"
+          ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
+          "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs", "/index.php"
         ];
 
         for (const probeDir of probeDirs) {
@@ -434,8 +954,8 @@ export function resolveImportPath(
 
   // Try common extensions including mjs/cjs for Node16 support
   const extensions = [
-    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-    "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs"
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".php",
+    "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs", "/index.cjs", "/index.php"
   ];
 
   for (const ext of extensions) {

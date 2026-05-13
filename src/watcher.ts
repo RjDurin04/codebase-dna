@@ -3,18 +3,21 @@
  */
 import { watch, type FSWatcher } from "chokidar";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import type { DnaConfig } from "./types.js";
 import type { Store } from "./store.js";
-import { fullScan } from "./scanner.js";
+import { fullScan, scanFileStaticSignals } from "./scanner.js";
 import { detectLanguage, normalizePath } from "./utils.js";
 
 export class Watcher {
   private watcher: FSWatcher | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private fileQueue = new Set<string>();
-  private debounceMs = 5000; // 5s debounce for background full scan to prevent CPU spikes
+  private incrementalDebounceMs = 250;
+  private fullRefreshDebounceMs = 5000; // 5s debounce for statistical project-wide analyses
   private isScanning = false;
-  private scanPending = false;
+  private incrementalPending = false;
+  private fullRefreshPending = false;
   private stopping = false;
 
   constructor(
@@ -28,7 +31,7 @@ export class Watcher {
       normalizePath(resolve(this.config.rootDir, p))
     );
     // Include config files that affect import resolution
-    for (const file of ["tsconfig.json", "jsconfig.json", "package.json"]) {
+    for (const file of ["tsconfig.json", "jsconfig.json", "package.json", "composer.json"]) {
       watchPaths.push(normalizePath(resolve(this.config.rootDir, file)));
     }
 
@@ -73,16 +76,48 @@ export class Watcher {
     }
   }
 
-  private triggerIncrementalScan(): void {
-    const existing = this.debounceTimers.get("global");
+  private triggerFullRefresh(): void {
+    const existing = this.debounceTimers.get("full");
     if (existing) clearTimeout(existing);
 
     this.debounceTimers.set(
-      "global",
+      "full",
       setTimeout(async () => {
-        this.debounceTimers.delete("global");
+        this.debounceTimers.delete("full");
         if (this.isScanning) {
-          this.scanPending = true;
+          this.fullRefreshPending = true;
+          return;
+        }
+        this.isScanning = true;
+
+        try {
+          await fullScan(this.config, this.store, false);
+        } catch (err: any) {
+          console.error(`[Watcher] Background scan failed: ${err.message}`);
+        } finally {
+          this.isScanning = false;
+          if (this.incrementalPending && !this.stopping) {
+            this.incrementalPending = false;
+            this.triggerIncrementalScan();
+          } else if (this.fullRefreshPending && !this.stopping) {
+            this.fullRefreshPending = false;
+            this.triggerFullRefresh();
+          }
+        }
+      }, this.fullRefreshDebounceMs)
+    );
+  }
+
+  private triggerIncrementalScan(): void {
+    const existing = this.debounceTimers.get("incremental");
+    if (existing) clearTimeout(existing);
+
+    this.debounceTimers.set(
+      "incremental",
+      setTimeout(async () => {
+        this.debounceTimers.delete("incremental");
+        if (this.isScanning) {
+          this.incrementalPending = true;
           return;
         }
         this.isScanning = true;
@@ -91,22 +126,36 @@ export class Watcher {
         this.fileQueue.clear();
 
         try {
-          // Always use fullScan for correctness — conventions are statistical
-          // and require full-codebase data. The 5s debounce ensures this
-          // doesn't fire on every keystroke. Watcher scans intentionally do
-          // not create snapshots; dna_verify compares against explicit user
-          // baselines created by dna_scan or dna_accept_baseline.
-          await fullScan(this.config, this.store, false);
+          // Refresh per-file contracts/imports/calls immediately.
+          // Full scans are debounced separately for conventions and architecture.
+          let needsFullRefresh = false;
+          for (const filePath of filesToProcess) {
+            const isConfigFile = /(?:^|\/)(?:tsconfig|jsconfig|package|composer)\.json$/.test(filePath);
+            const lang = detectLanguage(filePath);
+            if (isConfigFile || !lang) {
+              needsFullRefresh = true;
+              continue;
+            }
+            if (!existsSync(filePath)) {
+              this.store.removeFile(filePath);
+              needsFullRefresh = true;
+              continue;
+            }
+            scanFileStaticSignals(this.config, this.store, filePath);
+          }
+          if (needsFullRefresh || filesToProcess.length > 0) {
+            this.triggerFullRefresh();
+          }
         } catch (err: any) {
-          console.error(`[Watcher] Background scan failed: ${err.message}`);
+          console.error(`[Watcher] Incremental update failed: ${err.message}`);
         } finally {
           this.isScanning = false;
-          if (this.scanPending && !this.stopping) {
-            this.scanPending = false;
+          if (this.incrementalPending && !this.stopping) {
+            this.incrementalPending = false;
             this.triggerIncrementalScan();
           }
         }
-      }, this.debounceMs)
+      }, this.incrementalDebounceMs)
     );
   }
 

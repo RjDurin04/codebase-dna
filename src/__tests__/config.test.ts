@@ -18,6 +18,8 @@ describe("loadConfig", () => {
     expect(config.layerDepth).toBe(2);
     expect(config.architectureMode).toBe("strict");
     expect(config.maxFileSize).toBe(1_048_576);
+    expect(config.include.some(pattern => pattern.includes("php"))).toBe(true);
+    expect(config.exclude).toContain("**/vendor/**");
   });
 
   test("merges user config with defaults", () => {
