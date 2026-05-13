@@ -5,18 +5,21 @@
   "type": "module",
   "main": "dist/src/index.js",
   "files": [
-    "dist"
+    "dist/src",
+    "dist/bin"
   ],
   "bin": {
     "codebase-dna": "dist/bin/codebase-dna.js"
   },
   "scripts": {
-    "build": "tsc",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsc -p tsconfig.build.json",
     "dev": "tsc --watch",
     "start": "node dist/src/index.js",
     "serve": "node dist/bin/codebase-dna.js serve",
     "lint": "tsc --noEmit",
     "test": "vitest run",
+    "benchmark": "npm run build -- --pretty false && node dist/benchmarks/run-benchmark.js",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -42,6 +45,7 @@
     "chokidar": "^5.0.0",
     "commander": "^14.0.3",
     "fast-glob": "^3.3.3",
+    "php-parser": "^3.5.1",
     "strip-json-comments": "^5.0.3",
     "zod": "^4.3.6"
   },

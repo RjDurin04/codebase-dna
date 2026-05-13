@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/**/*", "bin/**/*", "benchmarks/run-benchmark.ts"],
+  "exclude": ["node_modules", "dist", "src/__tests__/**", "**/*.test.ts", "**/*.spec.ts"]
+}
