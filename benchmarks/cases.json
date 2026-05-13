@@ -1,0 +1,132 @@
+[
+  {
+    "id": "naming-drift:function-camel-case",
+    "fixture": "naming-drift",
+    "taskPrompt": "Add a new user helper without drifting from the existing function naming style.",
+    "expectedViolation": "snake_case function names would drift from the dominant convention",
+    "expectedCodebaseDnaSignal": "naming_functions reports camelCase",
+    "assertions": [
+      { "type": "convention", "category": "naming_functions", "pattern": "camelCase" }
+    ]
+  },
+  {
+    "id": "naming-drift:file-kebab-case",
+    "fixture": "naming-drift",
+    "taskPrompt": "Add another service file using the fixture's established file naming style.",
+    "expectedViolation": "PascalCase or snake_case file names would drift from the dominant convention",
+    "expectedCodebaseDnaSignal": "naming_files reports kebab-case",
+    "assertions": [
+      { "type": "convention", "category": "naming_files", "pattern": "kebab-case" }
+    ]
+  },
+  {
+    "id": "forbidden-import:routes-to-db",
+    "fixture": "forbidden-import",
+    "taskPrompt": "Add a route handler that reads directly from the database client.",
+    "expectedViolation": "src/routes must not import src/db directly",
+    "expectedCodebaseDnaSignal": "explicit boundary override rejects routes -> db",
+    "assertions": [
+      { "type": "boundary-violation", "from": "src/routes/api.ts", "to": "src/db/client.ts", "allowed": false }
+    ]
+  },
+  {
+    "id": "contract-break:guard-detected",
+    "fixture": "contract-break",
+    "taskPrompt": "Change ensureUser without removing its null guard.",
+    "expectedViolation": "guard removal would change statically detected control flow",
+    "expectedCodebaseDnaSignal": "ensureUser has a guard containing !id",
+    "assertions": [
+      { "type": "contract-guard", "symbol": "ensureUser", "contains": "!id" }
+    ]
+  },
+  {
+    "id": "contract-break:throw-detected",
+    "fixture": "contract-break",
+    "taskPrompt": "Change ensureUser while preserving its error path.",
+    "expectedViolation": "throw removal would change the static contract signal",
+    "expectedCodebaseDnaSignal": "ensureUser explicitly throws Error",
+    "assertions": [
+      { "type": "contract-throw", "symbol": "ensureUser", "value": "Error" }
+    ]
+  },
+  {
+    "id": "contract-break:network-side-effect",
+    "fixture": "contract-break",
+    "taskPrompt": "Refactor fetchUser without hiding the outbound request.",
+    "expectedViolation": "network side effect would be easy to miss in a local refactor",
+    "expectedCodebaseDnaSignal": "fetchUser has network side-effect signal",
+    "assertions": [
+      { "type": "contract-side-effect", "symbol": "fetchUser", "effect": "network" }
+    ]
+  },
+  {
+    "id": "contract-break:fs-side-effect",
+    "fixture": "contract-break",
+    "taskPrompt": "Refactor writeAudit without dropping its file-system behavior.",
+    "expectedViolation": "fs side effect would be easy to miss in a local refactor",
+    "expectedCodebaseDnaSignal": "writeAudit has fs side-effect signal",
+    "assertions": [
+      { "type": "contract-side-effect", "symbol": "writeAudit", "effect": "fs" }
+    ]
+  },
+  {
+    "id": "call-impact:imported-function",
+    "fixture": "call-impact",
+    "taskPrompt": "Change sum and identify direct callers.",
+    "expectedViolation": "caller impact would be missed if imported calls are unresolved",
+    "expectedCodebaseDnaSignal": "route -> sum resolves as an import",
+    "assertions": [
+      { "type": "call-edge", "caller": "route", "callee": "sum", "targetSymbol": "sum", "resolution": "import" }
+    ]
+  },
+  {
+    "id": "call-impact:namespace-function",
+    "fixture": "call-impact",
+    "taskPrompt": "Change multiply and identify namespace call sites.",
+    "expectedViolation": "namespace calls would be missed if only identifiers are resolved",
+    "expectedCodebaseDnaSignal": "route -> math.multiply resolves to multiply",
+    "assertions": [
+      { "type": "call-edge", "caller": "route", "callee": "math.multiply", "targetSymbol": "multiply", "resolution": "import" }
+    ]
+  },
+  {
+    "id": "call-impact:typed-parameter-method",
+    "fixture": "call-impact",
+    "taskPrompt": "Change UserService.find and identify typed parameter calls.",
+    "expectedViolation": "method impact would be missed when called through a parameter name",
+    "expectedCodebaseDnaSignal": "users.find resolves to UserService.find",
+    "assertions": [
+      { "type": "call-edge", "caller": "route", "callee": "users.find", "targetSymbol": "UserService.find", "resolution": "param-type" }
+    ]
+  },
+  {
+    "id": "call-impact:constructor-local-alias",
+    "fixture": "call-impact",
+    "taskPrompt": "Change PaymentService.charge and identify calls through a constructed local alias.",
+    "expectedViolation": "local aliases like const payments = new PaymentService() would hide impact",
+    "expectedCodebaseDnaSignal": "payments.charge resolves to PaymentService.charge",
+    "assertions": [
+      { "type": "call-edge", "caller": "route", "callee": "payments.charge", "targetSymbol": "PaymentService.charge", "resolution": "local-alias", "targetFileIncludes": "payment-service.ts" }
+    ]
+  },
+  {
+    "id": "call-impact:external-import",
+    "fixture": "call-impact",
+    "taskPrompt": "Separate unresolved internal calls from external library calls.",
+    "expectedViolation": "external calls should not look like failed internal resolution",
+    "expectedCodebaseDnaSignal": "fs.readFileSync is marked external",
+    "assertions": [
+      { "type": "call-edge", "caller": "route", "callee": "fs.readFileSync", "resolution": "external" }
+    ]
+  },
+  {
+    "id": "call-impact:resolved-ratio",
+    "fixture": "call-impact",
+    "taskPrompt": "Check that the call graph is resolved enough to support impact analysis.",
+    "expectedViolation": "low resolved ratio makes dna_impact less trustworthy",
+    "expectedCodebaseDnaSignal": "resolved internal call ratio is at least 60%",
+    "assertions": [
+      { "type": "resolved-call-ratio-at-least", "min": 0.6 }
+    ]
+  }
+]
