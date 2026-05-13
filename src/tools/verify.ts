@@ -23,7 +23,7 @@ export interface VerifyResult {
 export function verifyAgainstSnapshot(
   store: Store,
   config: DnaConfig,
-  baselineOnly: boolean = false
+  baselineOnly: boolean = true
 ): VerifyResult {
   const previous = store.getLatestSnapshot(baselineOnly);
   if (!previous) {
@@ -136,12 +136,12 @@ export function verifyAgainstSnapshot(
 export function registerVerifyTool(server: McpServer, store: Store, config: DnaConfig): void {
   server.tool(
     "dna_verify",
-    "Verify if recent codebase changes violate existing conventions, boundaries, or behavioral contracts. Call this after generating code.",
+    "Verify if recent codebase changes violate existing conventions, boundaries, or static contract signals. Call this after generating code.",
     {
       forceScan: z.boolean().optional().describe("If true, forces a full scan before verifying. If false, uses existing store data (kept fresh by the file watcher). Default: false."),
-      baselineOnly: z.boolean().optional().describe("If true, compares against the last explicit dna_scan baseline. If false, compares against the latest incremental save. Default: false.")
+      baselineOnly: z.boolean().optional().describe("If true, compares against the last explicit dna_scan/dna_accept_baseline baseline. If false, compares against the latest snapshot. Default: true.")
     },
-    async ({ forceScan = false, baselineOnly = false }) => {
+    async ({ forceScan = false, baselineOnly = true }) => {
       try {
         if (forceScan) {
           await fullScan(config, store, false);
@@ -151,7 +151,7 @@ export function registerVerifyTool(server: McpServer, store: Store, config: DnaC
 
         if (result.noSnapshot) {
           return {
-            content: [{ type: "text", text: "No previous snapshot found. Run `dna_scan` before making changes to establish a baseline, then call `dna_verify` after editing." }],
+            content: [{ type: "text", text: "No baseline snapshot found. Run `dna_scan` or `dna_accept_baseline` to establish a baseline, then call `dna_verify` after editing." }],
           };
         }
 

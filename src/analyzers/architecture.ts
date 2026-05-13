@@ -11,6 +11,35 @@ import type { Store } from "../store.js";
 import type { ArchBoundary } from "../types.js";
 import { now, getTopDir } from "../utils.js";
 
+function inferRole(dir: string): string {
+  const parts = dir.split("/");
+  const name = parts[parts.length - 1]?.toLowerCase() ?? "";
+  if (["routes", "route", "pages", "api", "controllers", "controller", "handlers", "handler"].includes(name)) return "entrypoint";
+  if (["services", "service", "usecases", "use-cases", "actions"].includes(name)) return "service";
+  if (["repositories", "repository", "repo", "dao"].includes(name)) return "repository";
+  if (["db", "database", "models", "model", "schema", "schemas"].includes(name)) return "data";
+  if (["utils", "util", "helpers", "helper", "shared", "lib", "core"].includes(name)) return "foundation";
+  if (["tools", "tooling", "scripts", "bin", "cli"].includes(name)) return "tooling";
+  if (["config", "configs", "constants"].includes(name)) return "configuration";
+  if (["server", "app", "main"].includes(name)) return "composition";
+  return "unknown";
+}
+
+function boundaryConfidence(
+  score: number,
+  role: string,
+  reciprocalEdges: number,
+  observedImports: number,
+  importedByCount: number
+): number {
+  let confidence = 0.45;
+  confidence += Math.min(Math.abs(score) * 0.12, 0.3);
+  if (role !== "unknown") confidence += 0.1;
+  if (observedImports + importedByCount >= 3) confidence += 0.08;
+  if (reciprocalEdges > 0) confidence -= Math.min(reciprocalEdges * 0.15, 0.35);
+  return Math.round(Math.max(0.2, Math.min(confidence, 0.9)) * 100) / 100;
+}
+
 /** Analyze architecture from the store's file and import data */
 export function analyzeArchitecture(
   store: Store,
@@ -80,6 +109,16 @@ export function analyzeArchitecture(
 
     const allowedImports: string[] = [];
     const forbiddenImports: string[] = [];
+    const observedImports = [...(importsFrom.get(dir) ?? new Set<string>())].sort();
+    const role = inferRole(dir);
+    const reciprocalEdges = observedImports.filter((otherDir) => importsFrom.get(otherDir)?.has(dir)).length;
+    const confidence = boundaryConfidence(
+      dirScore,
+      role,
+      reciprocalEdges,
+      observedImports.length,
+      importedBy.get(dir)?.size ?? 0
+    );
 
     for (const otherDir of allDirs) {
       if (otherDir === dir) continue;
@@ -98,6 +137,10 @@ export function analyzeArchitecture(
       directoryPattern: dir,
       allowedImports,
       forbiddenImports,
+      observedImports,
+      role,
+      source: "inferred",
+      confidence,
       fileCount,
       lastUpdated: timestamp,
     });
@@ -129,6 +172,8 @@ export function applyBoundaryOverrides(
         ...boundary,
         allowedImports: override.allowedImports,
         forbiddenImports: override.forbiddenImports ?? boundary.forbiddenImports,
+        source: "override",
+        confidence: 1,
       });
     } else {
       result.push(boundary);
@@ -164,20 +209,32 @@ export function checkImportAllowed(
   }
 
   if (fromBoundary.forbiddenImports.includes(toDir)) {
+    const source = fromBoundary.source ?? "inferred";
+    const confidence = fromBoundary.confidence ?? 0.5;
     const suggestion = fromBoundary.allowedImports.length > 0
       ? `Import from ${fromBoundary.allowedImports.join(" or ")} instead`
       : undefined;
 
+    if (source !== "override") {
+      return {
+        allowed: true,
+        severity: "warning",
+        reason: `Advisory inferred boundary (${Math.round(confidence * 100)}% confidence): import from '${fromDir}' to '${toDir}' moves against the inferred dependency direction. Add a boundaryOverride to enforce this rule.`,
+        suggestion,
+      };
+    }
+
     return {
       allowed: false,
       severity: mode === "strict" ? "error" : "warning",
-      reason: `Import from '${fromDir}' to '${toDir}' violates inferred architectural boundary: '${toDir}' is a consumer layer that depends on '${fromDir}'`,
+      reason: `Import from '${fromDir}' to '${toDir}' violates explicit architectural boundary override`,
       suggestion,
     };
   }
 
   if (fromBoundary.allowedImports.includes(toDir)) {
-    return { allowed: true, severity: "info", reason: `Import from '${fromDir}' to '${toDir}' follows the inferred dependency direction` };
+    const label = fromBoundary.source === "override" ? "explicit boundary policy" : "inferred dependency direction";
+    return { allowed: true, severity: "info", reason: `Import from '${fromDir}' to '${toDir}' follows the ${label}` };
   }
 
   return {

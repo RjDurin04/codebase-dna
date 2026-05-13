@@ -4,7 +4,7 @@
 
 > **The Codebase Intelligence Layer for AI Coding Agents**
 
-`codebase-dna` is a local MCP (Model Context Protocol) server that statically analyzes your JavaScript/TypeScript codebase to extract implicit knowledge. It serves this knowledge to AI coding agents, ensuring they generate code that perfectly aligns with your project's conventions, architecture, and behavioral contracts. 
+`codebase-dna` is a local MCP (Model Context Protocol) server that statically analyzes your JavaScript/TypeScript codebase to extract implicit knowledge. It serves this knowledge to AI coding agents, helping them generate code that aligns with your project's conventions, architecture, and static contract signals.
 
 Runs 100% locally. Zero cost.
 
@@ -14,7 +14,7 @@ Existing AI coding agents (like Cursor, Claude Code, GitHub Copilot CLI, Windsur
 
 1. **Conventions** — Naming patterns, async style, error handling, export styles, and more.
 2. **Architecture** — Module boundaries, allowed import directions, and layer classification (e.g., preventing services from importing directly from the DB layer).
-3. **Behavioral Contracts** — What functions promise to do (parameter types, return patterns, side effects, guard clauses).
+3. **Static Contract Signals** — Function signatures, parameter types, return annotations, side effects, throws, guard clauses, confidence, and extraction provenance.
 
 Agents query this information via MCP **before** writing code, turning them from generic code generators into "team-aware contributors".
 
@@ -29,7 +29,7 @@ When you tell an AI agent to "Add a payment processing service", it might:
 **Why existing solutions fall short:**
 - **`AGENTS.md` / `.cursorrules`**: Require manual updates and go stale quickly.
 - **ESLint / Prettier**: Enforce *configured* rules, but don't *discover* what the codebase actually does.
-- **Codegraph / GitNexus**: Map import relationships but miss conventions and behavioral contracts.
+- **Codegraph / GitNexus**: Map import relationships but miss conventions and static contract signals.
 - **Sourcegraph**: Cloud-based and expensive.
 
 **What codebase-dna does differently:**
@@ -158,15 +158,31 @@ You can also set the `CODEBASE_DNA_ROOT` environment variable instead of using `
 
 ### Available MCP Tools
 
-Once connected, your AI agent will have access to 8 native tools:
-- `dna_scan`: Triggers a full or incremental scan of the codebase.
+Once connected, your AI agent will have access to 13 native tools:
+- `dna_scan`: Triggers a full scan and establishes a verification baseline.
 - `dna_conventions`: Retrieves discovered coding conventions and patterns.
 - `dna_check_style`: Verifies if a proposed code snippet adheres to local styles.
 - `dna_boundaries`: Explains the architectural layers and directory structures.
 - `dna_can_import`: Checks if importing from directory A to B violates boundaries.
-- `dna_contract`: Retrieves behavioral contracts for specific functions or symbols.
-- `dna_verify`: Runs a point-in-time check to ensure codebase integrity.
+- `dna_contract`: Retrieves static contract signals for specific functions or symbols, including confidence/provenance.
+- `dna_verify`: Checks current code against the latest explicit baseline by default.
 - `dna_context`: Provides comprehensive intelligence for a specific task.
+- `dna_accept_baseline`: Accepts the current codebase state as the new verification baseline after intentional changes.
+- `dna_report`: Generates a Markdown report of conventions, boundaries, contracts, side effects, and risks.
+- `dna_callees`: Lists static calls made by a function or method.
+- `dna_callers`: Lists static callers of a function or method.
+- `dna_impact`: Estimates upstream impact by walking static callers of a symbol.
+
+### CLI Commands
+
+- `codebase-dna scan --rootDir <path>`: Scan and establish a baseline.
+- `codebase-dna accept-baseline --rootDir <path>`: Accept the current state as the new baseline.
+- `codebase-dna report --rootDir <path> --out DNA_REPORT.md`: Generate a Markdown intelligence report.
+- `codebase-dna callees <symbol> --rootDir <path>`: List static calls from a symbol.
+- `codebase-dna callers <symbol> --rootDir <path>`: List static callers of a symbol.
+
+> [!NOTE]
+> Inferred architecture is advisory by default. Add `boundaryOverrides` when a rule should be enforced by `dna_can_import` and `dna_verify`.
 
 ## Project Structure
 

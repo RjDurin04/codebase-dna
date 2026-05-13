@@ -28,6 +28,14 @@ export interface ParsedExport {
   line: number;
 }
 
+/** Parsed static call site inside a function/method */
+export interface ParsedCall {
+  callee: string;
+  kind: "identifier" | "member" | "new" | "dynamic";
+  line: number;
+  confidence: number;
+}
+
 /** Parsed function/method from a file */
 export interface ParsedFunction {
   name: string;
@@ -45,6 +53,7 @@ export interface ParsedFunction {
   throwStatements: string[];
   sideEffects: string[];
   guardClauses: string[];
+  calls: ParsedCall[];
   line: number;
   endLine: number;
   source: string;
@@ -146,6 +155,53 @@ function typeToString(typeAnnotation: any): string | null {
     default:
       return "complex";
   }
+}
+
+function memberToString(node: any): string | null {
+  if (!node) return null;
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "ThisExpression") return "this";
+  if (node.type === "Super") return "super";
+  if (node.type === "PrivateName") return `#${node.id?.name ?? "private"}`;
+  if (node.type === "MemberExpression" || node.type === "OptionalMemberExpression") {
+    const objectName = memberToString(node.object);
+    let propertyName: string | null = null;
+    if (node.property?.type === "Identifier") propertyName = node.property.name;
+    if (node.property?.type === "PrivateName") propertyName = `#${node.property.id?.name ?? "private"}`;
+    if (node.property?.type === "StringLiteral") propertyName = node.property.value;
+    if (!objectName || !propertyName) return null;
+    return `${objectName}.${propertyName}`;
+  }
+  return null;
+}
+
+function extractCallSite(node: any, isNew: boolean = false): ParsedCall {
+  if (isNew) {
+    const callee = memberToString(node.callee);
+    return {
+      callee: callee ?? "dynamic",
+      kind: callee ? "new" : "dynamic",
+      line: node.loc?.start.line ?? 0,
+      confidence: callee ? 0.85 : 0.3,
+    };
+  }
+
+  if (node.callee?.type === "Identifier") {
+    return {
+      callee: node.callee.name,
+      kind: "identifier",
+      line: node.loc?.start.line ?? 0,
+      confidence: 0.85,
+    };
+  }
+
+  const memberName = memberToString(node.callee);
+  return {
+    callee: memberName ?? "dynamic",
+    kind: memberName ? "member" : "dynamic",
+    line: node.loc?.start.line ?? 0,
+    confidence: memberName ? 0.65 : 0.25,
+  };
 }
 
 /** Parse a source file and extract all structural information */
@@ -578,11 +634,38 @@ function extractFunction(
   const throwStatements: string[] = [];
   const guardClauses: string[] = [];
   const sideEffects: string[] = [];
+  const calls: ParsedCall[] = [];
 
   const addSideEffect = (effect: string) => {
     if (!sideEffects.includes(effect)) sideEffects.push(effect);
   };
-  
+
+  const collectCallsOnly = (n: any, depth: number = 0) => {
+    if (!n || typeof n !== "object" || depth > 120) return;
+    if (Array.isArray(n)) {
+      for (const item of n) collectCallsOnly(item, depth + 1);
+      return;
+    }
+
+    if (n.type === "CallExpression" || n.type === "OptionalCallExpression") {
+      const callSite = extractCallSite(n);
+      if (callSite.callee !== "dynamic") {
+        calls.push({ ...callSite, confidence: Math.min(callSite.confidence, 0.45) });
+      }
+    }
+    if (n.type === "NewExpression") {
+      const callSite = extractCallSite(n, true);
+      if (callSite.callee !== "dynamic") {
+        calls.push({ ...callSite, confidence: Math.min(callSite.confidence, 0.45) });
+      }
+    }
+
+    for (const key of Object.keys(n)) {
+      if (!["loc", "type", "range", "start", "end", "extra", "leadingComments", "trailingComments", "innerComments", "parent"].includes(key)) {
+        collectCallsOnly(n[key], depth + 1);
+      }
+    }
+  };
 
 
   if (node.body) {
@@ -597,6 +680,7 @@ function extractFunction(
         n.type === "FunctionExpression" ||
         n.type === "ArrowFunctionExpression"
       ) {
+        collectCallsOnly(n.body);
         return;
       }
 
@@ -657,7 +741,12 @@ function extractFunction(
         }
       }
 
-      if (n.type === "CallExpression") {
+      if (n.type === "CallExpression" || n.type === "OptionalCallExpression") {
+        const callSite = extractCallSite(n);
+        if (callSite.callee !== "dynamic" || callSite.confidence > 0) {
+          calls.push(callSite);
+        }
+
         if (n.callee.type === "MemberExpression") {
           // Extract the root object name, handling nested MemberExpressions
           // like prisma.user.findMany() -> root is "prisma"
@@ -708,6 +797,11 @@ function extractFunction(
       }
 
       if (n.type === "NewExpression") {
+        const callSite = extractCallSite(n, true);
+        if (callSite.callee !== "dynamic" || callSite.confidence > 0) {
+          calls.push(callSite);
+        }
+
         if (n.callee.type === "Identifier") {
           const newName = n.callee.name;
           if (["pg", "Pool", "Client", "PrismaClient", "mongoose", "Connection", "Knex"].includes(newName)) {
@@ -747,6 +841,7 @@ function extractFunction(
     throwStatements,
     sideEffects,
     guardClauses,
+    calls,
     line: startLine,
     endLine,
     source: sourceText,

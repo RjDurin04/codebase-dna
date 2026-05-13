@@ -7,4 +7,5 @@ export { Store } from "./store.js";
 export { fullScan } from "./scanner.js";
 export { Watcher } from "./watcher.js";
 export { loadConfig } from "./config.js";
+export { generateDnaReport } from "./report.js";
 export * from "./types.js";

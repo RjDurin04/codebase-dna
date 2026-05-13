@@ -92,10 +92,11 @@ export class Watcher {
 
         try {
           // Always use fullScan for correctness — conventions are statistical
-          // and require full-codebase data. The 300ms debounce ensures this
-          // doesn't fire on every keystroke. Non-baseline snapshot is created
-          // so dna_verify can diff against the last explicit dna_scan baseline.
-          await fullScan(this.config, this.store, true, false);
+          // and require full-codebase data. The 5s debounce ensures this
+          // doesn't fire on every keystroke. Watcher scans intentionally do
+          // not create snapshots; dna_verify compares against explicit user
+          // baselines created by dna_scan or dna_accept_baseline.
+          await fullScan(this.config, this.store, false);
         } catch (err: any) {
           console.error(`[Watcher] Background scan failed: ${err.message}`);
         } finally {

@@ -1,5 +1,5 @@
 /**
- * Contract analyzer — extracts behavioral contracts from parsed functions and classes.
+ * Contract analyzer — extracts static contract signals from parsed functions and classes.
  */
 import type { ParseResult, ParsedFunction, ParsedClass } from "../parser.js";
 import type { BehavioralContract, ContractParam, SideEffect } from "../types.js";
@@ -13,7 +13,36 @@ function toSideEffects(effects: string[]): SideEffect[] {
   return effects.filter((e): e is SideEffect => VALID_SIDE_EFFECTS.includes(e));
 }
 
-/** Extract behavioral contracts from a file's parse result */
+function roundConfidence(value: number): number {
+  return Math.round(Math.min(value, 0.95) * 100) / 100;
+}
+
+function functionConfidence(fn: ParsedFunction, params: ContractParam[]): number {
+  let confidence = 0.55;
+
+  if (fn.returnType) confidence += 0.18;
+  if (params.length === 0 || params.every((p) => p.type || p.name.includes("destructured"))) {
+    confidence += 0.14;
+  }
+  if (fn.throwStatements.length > 0 || fn.guardClauses.length > 0) {
+    confidence += 0.06;
+  }
+  if (fn.sideEffects.length > 0) {
+    confidence += 0.04;
+  }
+
+  return roundConfidence(confidence);
+}
+
+function classConfidence(cls: ParsedClass): number {
+  let confidence = 0.6;
+  if (cls.superClass) confidence += 0.08;
+  if (cls.implements.length > 0) confidence += 0.08;
+  if (cls.methods.length > 0) confidence += 0.08;
+  return roundConfidence(confidence);
+}
+
+/** Extract static contract signals from a file's parse result */
 export function extractContracts(
   parseResult: ParseResult,
   filePath: string
@@ -42,7 +71,7 @@ export function extractContracts(
   return contracts;
 }
 
-/** Convert a parsed function to a behavioral contract */
+/** Convert a parsed function to static contract signals */
 function functionToContract(
   fn: ParsedFunction,
   filePath: string,
@@ -70,7 +99,7 @@ function functionToContract(
   const returnStr = fn.returnType ? `: ${fn.returnType}` : "";
   const signature = `${asyncPrefix}${fn.name}(${paramStr})${returnStr}`;
 
-  // Build a hash of the behavioral characteristics
+  // Build a hash of the static behavioral signals
   const uniqueSideEffects = [...new Set(fn.sideEffects)];
   const contractFingerprint = JSON.stringify({
     params: params.map((p) => ({ name: p.name, type: p.type, optional: p.optional })),
@@ -93,11 +122,13 @@ function functionToContract(
     guards: fn.guardClauses,
     signature,
     hash: hash(contractFingerprint),
+    confidence: functionConfidence(fn, params),
+    provenance: "heuristic",
     lastUpdated: timestamp,
   };
 }
 
-/** Convert a parsed class to a behavioral contract */
+/** Convert a parsed class to static contract signals */
 function classToContract(
   cls: ParsedClass,
   filePath: string,
@@ -133,6 +164,8 @@ function classToContract(
     guards: allGuards,
     signature,
     hash: hash(fingerprint),
+    confidence: classConfidence(cls),
+    provenance: "heuristic",
     lastUpdated: timestamp,
   };
 }

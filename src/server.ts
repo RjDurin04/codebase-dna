@@ -16,6 +16,9 @@ import { registerCanImportTool } from "./tools/can-import.js";
 import { registerContractTool } from "./tools/contract.js";
 import { registerVerifyTool } from "./tools/verify.js";
 import { registerContextTool } from "./tools/context.js";
+import { registerAcceptBaselineTool } from "./tools/accept-baseline.js";
+import { registerReportTool } from "./tools/report.js";
+import { registerCallGraphTools } from "./tools/call-graph.js";
 
 export class DnaMcpServer {
   private server: McpServer;
@@ -41,6 +44,9 @@ export class DnaMcpServer {
     registerContractTool(this.server, this.store, this.config);
     registerVerifyTool(this.server, this.store, this.config);
     registerContextTool(this.server, this.store, this.config);
+    registerAcceptBaselineTool(this.server, this.config, this.store);
+    registerReportTool(this.server, this.store, this.config);
+    registerCallGraphTools(this.server, this.store, this.config);
   }
 
   /** Connect the stdio transport and start listening */

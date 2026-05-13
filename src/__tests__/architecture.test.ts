@@ -138,11 +138,13 @@ describe("checkImportAllowed", () => {
     {
       layerName: "src/routes", directoryPattern: "src/routes",
       allowedImports: ["src/services", "src/utils"], forbiddenImports: ["src/db"],
+      source: "override", confidence: 1,
       fileCount: 3, lastUpdated: 1,
     },
     {
       layerName: "src/services", directoryPattern: "src/services",
       allowedImports: ["src/utils", "src/db"], forbiddenImports: ["src/routes"],
+      source: "override", confidence: 1,
       fileCount: 4, lastUpdated: 1,
     },
   ];
@@ -180,5 +182,19 @@ describe("checkImportAllowed", () => {
     const result = checkImportAllowed(boundaries, "/p/src/routes/api.ts", "/p/src/db/conn.ts", "/p", 2);
     expect(result.suggestion).toBeDefined();
     expect(result.suggestion).toContain("src/services");
+  });
+
+  test("treats inferred forbidden imports as advisory", () => {
+    const inferred: ArchBoundary[] = [{
+      layerName: "src/routes", directoryPattern: "src/routes",
+      allowedImports: ["src/services"], forbiddenImports: ["src/db"],
+      source: "inferred", confidence: 0.7,
+      fileCount: 3, lastUpdated: 1,
+    }];
+
+    const result = checkImportAllowed(inferred, "/p/src/routes/api.ts", "/p/src/db/conn.ts", "/p", 2);
+    expect(result.allowed).toBe(true);
+    expect(result.severity).toBe("warning");
+    expect(result.reason).toContain("Advisory inferred boundary");
   });
 });

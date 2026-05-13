@@ -52,6 +52,10 @@ export interface ArchBoundary {
   directoryPattern: string;
   allowedImports: string[];
   forbiddenImports: string[];
+  observedImports?: string[];
+  role?: string;
+  source?: "inferred" | "override";
+  confidence?: number;
   fileCount: number;
   lastUpdated: number;
 }
@@ -63,7 +67,17 @@ export interface ImportEdge {
   count: number;
 }
 
-/** A behavioral contract for a function or method */
+/** Static call edge between symbols */
+export interface CallEdge {
+  callerFile: string;
+  callerSymbol: string;
+  calleeName: string;
+  calleeKind: "identifier" | "member" | "new" | "dynamic";
+  line: number;
+  confidence: number;
+}
+
+/** Static contract signals for a function or method */
 export interface BehavioralContract {
   id?: number;
   filePath: string;
@@ -77,6 +91,8 @@ export interface BehavioralContract {
   guards: string[];
   signature: string;
   hash: string;
+  confidence?: number;
+  provenance?: ContractProvenance;
   lastUpdated: number;
 }
 
@@ -95,6 +111,9 @@ export type SideEffect =
   | "process"
   | "global_mutation"
   | "database";
+
+/** How a static contract signal was produced */
+export type ContractProvenance = "extracted" | "heuristic";
 
 /** A point-in-time snapshot for verification */
 export interface Snapshot {

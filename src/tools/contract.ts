@@ -8,7 +8,7 @@ import { normalizePath } from "../utils.js";
 export function registerContractTool(server: McpServer, store: Store, config: DnaConfig): void {
   server.tool(
     "dna_contract",
-    "Get the behavioral contract (params, returns, side effects, throws, guards) for a specific function or class.",
+    "Get static contract signals (params, returns, side effects, throws, guards, confidence) for a specific function or class.",
     {
       symbolName: z.string().describe("The name of the function or class"),
       filePath: z.string().optional().describe("Optional path to disambiguate if multiple symbols share a name"),
@@ -34,7 +34,8 @@ export function registerContractTool(server: McpServer, store: Store, config: Dn
         const text = contracts.map(contract => 
           `## Contract for \`${contract.symbolName}\` (${contract.symbolKind})\n` +
           `File: \`${contract.filePath}\`\n` +
-          `Signature: \`${contract.signature}\`\n\n` +
+          `Signature: \`${contract.signature}\`\n` +
+          `Confidence: ${Math.round((contract.confidence ?? 0.7) * 100)}% (${contract.provenance ?? "heuristic"} static extraction)\n\n` +
           `### Expected Behavior\n` +
           `- **Side Effects**: ${contract.sideEffects.length > 0 ? contract.sideEffects.join(", ") : "Pure (No side effects)"}\n` +
           `- **Throws**: ${contract.throws.length > 0 ? contract.throws.join(", ") : "Does not explicitly throw"}\n` +

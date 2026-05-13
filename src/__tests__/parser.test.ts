@@ -31,6 +31,21 @@ describe("Parser — basic extraction", () => {
     expect(result.imports.map(i => i.source)).toContain("fs");
     expect(result.imports.map(i => i.source)).toContain("./package.json");
   });
+
+  test("extracts static call sites from functions", () => {
+    const code = `
+      export function handler(input: string) {
+        validate(input);
+        logger.info("ok");
+        return service.create(input);
+      }
+    `;
+    const result = parseFile(code, "typescript", "handler.ts");
+    const calls = result.functions[0].calls.map(c => c.callee);
+    expect(calls).toContain("validate");
+    expect(calls).toContain("logger.info");
+    expect(calls).toContain("service.create");
+  });
 });
 
 describe("Parser — JSX and TSX", () => {

@@ -35,6 +35,12 @@ export function registerCanImportTool(
         const boundaries = store.getAllBoundaries();
         const result = checkImportAllowed(boundaries, absFrom, absTo, config.rootDir, config.layerDepth, config.architectureMode);
 
+        if (result.allowed && result.severity === "warning") {
+          return {
+            content: [{ type: "text", text: `Advisory warning\nReason: ${result.reason}\nSuggestion: ${result.suggestion ?? "None"}` }],
+          };
+        }
+
         if (result.allowed) {
           return { content: [{ type: "text", text: `✅ Allowed\nReason: ${result.reason}` }] };
         } else {

@@ -10,6 +10,7 @@ import type {
   Convention,
   ArchBoundary,
   BehavioralContract,
+  CallEdge,
   Snapshot,
   DnaConfig,
 } from "./types.js";
@@ -77,6 +78,10 @@ export class Store {
           directory_pattern TEXT NOT NULL UNIQUE,
           allowed_imports TEXT NOT NULL DEFAULT '[]',
           forbidden_imports TEXT NOT NULL DEFAULT '[]',
+          observed_imports TEXT NOT NULL DEFAULT '[]',
+          role TEXT NOT NULL DEFAULT 'unknown',
+          source TEXT NOT NULL DEFAULT 'inferred',
+          confidence REAL NOT NULL DEFAULT 0.5,
           file_count INTEGER NOT NULL DEFAULT 0,
           last_updated INTEGER NOT NULL
         );
@@ -94,6 +99,8 @@ export class Store {
           guards TEXT NOT NULL DEFAULT '[]',
           signature TEXT NOT NULL DEFAULT '',
           hash TEXT NOT NULL,
+          confidence REAL NOT NULL DEFAULT 0.7,
+          provenance TEXT NOT NULL DEFAULT 'heuristic',
           last_updated INTEGER NOT NULL,
           UNIQUE(file_path, symbol_name, symbol_kind)
         );
@@ -103,6 +110,16 @@ export class Store {
           target_file TEXT NOT NULL,
           specifiers TEXT NOT NULL DEFAULT '[]',
           PRIMARY KEY (source_file, target_file)
+        );
+
+        CREATE TABLE IF NOT EXISTS call_edges (
+          caller_file TEXT NOT NULL,
+          caller_symbol TEXT NOT NULL,
+          callee_name TEXT NOT NULL,
+          callee_kind TEXT NOT NULL,
+          line INTEGER NOT NULL,
+          confidence REAL NOT NULL DEFAULT 0.5,
+          PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
         );
 
         CREATE TABLE IF NOT EXISTS snapshots (
@@ -123,12 +140,57 @@ export class Store {
         CREATE INDEX IF NOT EXISTS idx_contracts_symbol ON contracts(symbol_name);
         CREATE INDEX IF NOT EXISTS idx_import_source ON import_edges(source_file);
         CREATE INDEX IF NOT EXISTS idx_import_target ON import_edges(target_file);
+        CREATE INDEX IF NOT EXISTS idx_call_caller ON call_edges(caller_symbol);
+        CREATE INDEX IF NOT EXISTS idx_call_callee ON call_edges(callee_name);
       `);
       this.db.pragma("user_version = 1");
     }
 
-    // Future migrations go here:
-    // if (currentVersion < 2) { this.db.exec(`ALTER TABLE ...`); this.db.pragma("user_version = 2"); }
+    // Version 2: Add confidence/provenance metadata for contract honesty.
+    if (currentVersion < 2) {
+      const columns = this.db.pragma("table_info(contracts)") as Array<{ name: string }>;
+      const columnNames = new Set(columns.map((c) => c.name));
+      if (!columnNames.has("confidence")) {
+        this.db.exec("ALTER TABLE contracts ADD COLUMN confidence REAL NOT NULL DEFAULT 0.7");
+      }
+      if (!columnNames.has("provenance")) {
+        this.db.exec("ALTER TABLE contracts ADD COLUMN provenance TEXT NOT NULL DEFAULT 'heuristic'");
+      }
+      this.db.pragma("user_version = 2");
+    }
+
+    // Version 3: Add boundary trust metadata and call graph storage.
+    if (currentVersion < 3) {
+      const boundaryColumns = this.db.pragma("table_info(boundaries)") as Array<{ name: string }>;
+      const boundaryColumnNames = new Set(boundaryColumns.map((c) => c.name));
+      if (!boundaryColumnNames.has("observed_imports")) {
+        this.db.exec("ALTER TABLE boundaries ADD COLUMN observed_imports TEXT NOT NULL DEFAULT '[]'");
+      }
+      if (!boundaryColumnNames.has("role")) {
+        this.db.exec("ALTER TABLE boundaries ADD COLUMN role TEXT NOT NULL DEFAULT 'unknown'");
+      }
+      if (!boundaryColumnNames.has("source")) {
+        this.db.exec("ALTER TABLE boundaries ADD COLUMN source TEXT NOT NULL DEFAULT 'inferred'");
+      }
+      if (!boundaryColumnNames.has("confidence")) {
+        this.db.exec("ALTER TABLE boundaries ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5");
+      }
+
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS call_edges (
+          caller_file TEXT NOT NULL,
+          caller_symbol TEXT NOT NULL,
+          callee_name TEXT NOT NULL,
+          callee_kind TEXT NOT NULL,
+          line INTEGER NOT NULL,
+          confidence REAL NOT NULL DEFAULT 0.5,
+          PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
+        );
+        CREATE INDEX IF NOT EXISTS idx_call_caller ON call_edges(caller_symbol);
+        CREATE INDEX IF NOT EXISTS idx_call_callee ON call_edges(callee_name);
+      `);
+      this.db.pragma("user_version = 3");
+    }
   }
 
   // --- File tracking ---
@@ -162,6 +224,7 @@ export class Store {
   removeFile(path: string): void {
     this.db.prepare("DELETE FROM files WHERE path = ?").run(path);
     this.db.prepare("DELETE FROM contracts WHERE file_path = ?").run(path);
+    this.db.prepare("DELETE FROM call_edges WHERE caller_file = ?").run(path);
     this.db
       .prepare(
         "DELETE FROM import_edges WHERE source_file = ? OR target_file = ?"
@@ -220,21 +283,30 @@ export class Store {
   // --- Boundaries ---
 
   upsertBoundary(b: ArchBoundary): void {
+    const observedImports = b.observedImports ?? [];
+    const role = b.role ?? "unknown";
+    const source = b.source ?? "inferred";
+    const confidence = b.confidence ?? 0.5;
+
     this.db
       .prepare(
         `INSERT INTO boundaries (layer_name, directory_pattern, allowed_imports,
-          forbidden_imports, file_count, last_updated)
-         VALUES (?, ?, ?, ?, ?, ?)
+          forbidden_imports, observed_imports, role, source, confidence,
+          file_count, last_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(directory_pattern) DO UPDATE SET
           layer_name=?, allowed_imports=?, forbidden_imports=?,
+          observed_imports=?, role=?, source=?, confidence=?,
           file_count=?, last_updated=?`
       )
       .run(
         b.layerName, b.directoryPattern,
         JSON.stringify(b.allowedImports), JSON.stringify(b.forbiddenImports),
+        JSON.stringify(observedImports), role, source, confidence,
         b.fileCount, b.lastUpdated,
         b.layerName, JSON.stringify(b.allowedImports),
-        JSON.stringify(b.forbiddenImports), b.fileCount, b.lastUpdated
+        JSON.stringify(b.forbiddenImports), JSON.stringify(observedImports),
+        role, source, confidence, b.fileCount, b.lastUpdated
       );
   }
 
@@ -246,6 +318,10 @@ export class Store {
       directoryPattern: r.directory_pattern,
       allowedImports: this.safeParse(r.allowed_imports, []),
       forbiddenImports: this.safeParse(r.forbidden_imports, []),
+      observedImports: this.safeParse(r.observed_imports, []),
+      role: r.role ?? "unknown",
+      source: r.source ?? "inferred",
+      confidence: typeof r.confidence === "number" ? r.confidence : 0.5,
       fileCount: r.file_count,
       lastUpdated: r.last_updated,
     }));
@@ -258,24 +334,29 @@ export class Store {
   // --- Contracts ---
 
   upsertContract(c: BehavioralContract): void {
+    const confidence = c.confidence ?? 0.7;
+    const provenance = c.provenance ?? "heuristic";
+
     this.db
       .prepare(
         `INSERT INTO contracts (file_path, symbol_name, symbol_kind, exported,
           params, return_type, throws, side_effects, guards, signature,
-          hash, last_updated)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          hash, confidence, provenance, last_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(file_path, symbol_name, symbol_kind) DO UPDATE SET
           exported=?, params=?, return_type=?, throws=?,
-          side_effects=?, guards=?, signature=?, hash=?, last_updated=?`
+          side_effects=?, guards=?, signature=?, hash=?,
+          confidence=?, provenance=?, last_updated=?`
       )
       .run(
         c.filePath, c.symbolName, c.symbolKind, c.exported ? 1 : 0,
         JSON.stringify(c.params), c.returnType, JSON.stringify(c.throws),
         JSON.stringify(c.sideEffects), JSON.stringify(c.guards),
-        c.signature, c.hash, c.lastUpdated,
+        c.signature, c.hash, confidence, provenance, c.lastUpdated,
         c.exported ? 1 : 0, JSON.stringify(c.params),
         c.returnType, JSON.stringify(c.throws), JSON.stringify(c.sideEffects),
-        JSON.stringify(c.guards), c.signature, c.hash, c.lastUpdated
+        JSON.stringify(c.guards), c.signature, c.hash,
+        confidence, provenance, c.lastUpdated
       );
   }
 
@@ -332,6 +413,8 @@ export class Store {
       guards: this.safeParse(r.guards, []),
       signature: r.signature,
       hash: r.hash,
+      confidence: typeof r.confidence === "number" ? r.confidence : 0.7,
+      provenance: r.provenance ?? "heuristic",
       lastUpdated: r.last_updated,
     };
   }
@@ -379,6 +462,61 @@ export class Store {
 
   clearImportsForFile(filePath: string): void {
     this.db.prepare("DELETE FROM import_edges WHERE source_file = ?").run(filePath);
+  }
+
+  // --- Call graph ---
+
+  upsertCallEdge(edge: CallEdge): void {
+    this.db
+      .prepare(
+        `INSERT INTO call_edges (caller_file, caller_symbol, callee_name, callee_kind, line, confidence)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(caller_file, caller_symbol, callee_name, line) DO UPDATE SET
+          callee_kind=?, confidence=?`
+      )
+      .run(
+        edge.callerFile, edge.callerSymbol, edge.calleeName,
+        edge.calleeKind, edge.line, edge.confidence,
+        edge.calleeKind, edge.confidence
+      );
+  }
+
+  getCallees(callerSymbol: string, filePath?: string): CallEdge[] {
+    const rows = filePath
+      ? this.db
+          .prepare("SELECT * FROM call_edges WHERE caller_symbol = ? AND caller_file = ? ORDER BY line, callee_name")
+          .all(callerSymbol, filePath) as any[]
+      : this.db
+          .prepare("SELECT * FROM call_edges WHERE caller_symbol = ? ORDER BY caller_file, line, callee_name")
+          .all(callerSymbol) as any[];
+    return rows.map((r) => this.rowToCallEdge(r));
+  }
+
+  getCallers(calleeName: string): CallEdge[] {
+    const rows = this.db
+      .prepare("SELECT * FROM call_edges WHERE callee_name = ? OR callee_name LIKE ? ORDER BY caller_file, caller_symbol, line")
+      .all(calleeName, `%.${calleeName}`) as any[];
+    return rows.map((r) => this.rowToCallEdge(r));
+  }
+
+  getAllCallEdges(): CallEdge[] {
+    const rows = this.db.prepare("SELECT * FROM call_edges").all() as any[];
+    return rows.map((r) => this.rowToCallEdge(r));
+  }
+
+  clearCallEdgesForFile(filePath: string): void {
+    this.db.prepare("DELETE FROM call_edges WHERE caller_file = ?").run(filePath);
+  }
+
+  private rowToCallEdge(r: any): CallEdge {
+    return {
+      callerFile: r.caller_file,
+      callerSymbol: r.caller_symbol,
+      calleeName: r.callee_name,
+      calleeKind: r.callee_kind,
+      line: r.line,
+      confidence: typeof r.confidence === "number" ? r.confidence : 0.5,
+    };
   }
 
   // --- Snapshots ---

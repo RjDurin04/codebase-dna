@@ -23,7 +23,8 @@ export function registerScanTool(
                     `- Files scanned: ${result.filesScanned}\n` +
                     `- Conventions found: ${result.conventionsFound}\n` +
                     `- Architectural boundaries inferred: ${result.boundariesFound}\n` +
-                    `- Behavioral contracts extracted: ${result.contractsFound}`,
+                    `- Static contract signals extracted: ${result.contractsFound}\n` +
+                    `- Call edges extracted: ${result.callEdgesFound}`,
             },
           ],
         };

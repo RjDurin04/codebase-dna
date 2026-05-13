@@ -39,7 +39,7 @@ function makeContract(overrides: Partial<BehavioralContract> = {}): BehavioralCo
 }
 
 /** Helper: create a snapshot from the current store state */
-function createBaselineSnapshot(store: Store): void {
+function createSnapshot(store: Store, isBaseline: boolean = true): void {
   const contracts = store.getAllContracts();
   const conventions = store.getAllConventions();
   const boundaries = store.getAllBoundaries();
@@ -56,7 +56,7 @@ function createBaselineSnapshot(store: Store): void {
     boundariesJson: JSON.stringify(boundaries),
     importEdgesJson: JSON.stringify(edges),
     filesJson: JSON.stringify(files.map(f => f.path)),
-    isBaseline: true,
+    isBaseline,
   });
 }
 
@@ -78,7 +78,7 @@ describe("verifyAgainstSnapshot", () => {
   test("returns passed when nothing changed since snapshot", () => {
     const contract = makeContract();
     store.upsertContract(contract);
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     const result = verifyAgainstSnapshot(store, makeConfig());
     expect(result.passed).toBe(true);
@@ -89,7 +89,7 @@ describe("verifyAgainstSnapshot", () => {
   test("detects contract violations (return type change)", () => {
     const contract = makeContract({ hash: "h1" });
     store.upsertContract(contract);
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // Modify the contract
     store.clearContractsForFile(contract.filePath);
@@ -100,10 +100,27 @@ describe("verifyAgainstSnapshot", () => {
     expect(result.lines.some(l => l.includes("return_type_changed"))).toBe(true);
   });
 
+  test("defaults to explicit baseline instead of latest non-baseline snapshot", () => {
+    const contract = makeContract({ hash: "h1" });
+    store.upsertContract(contract);
+    createSnapshot(store, true);
+
+    store.clearContractsForFile(contract.filePath);
+    store.upsertContract(makeContract({ hash: "h2", returnType: "string" }));
+    createSnapshot(store, false);
+
+    const baselineResult = verifyAgainstSnapshot(store, makeConfig());
+    expect(baselineResult.passed).toBe(false);
+    expect(baselineResult.lines.some(l => l.includes("return_type_changed"))).toBe(true);
+
+    const latestSnapshotResult = verifyAgainstSnapshot(store, makeConfig(), false);
+    expect(latestSnapshotResult.passed).toBe(true);
+  });
+
   test("detects removed exported symbol", () => {
     const contract = makeContract({ hash: "h1", exported: true });
     store.upsertContract(contract);
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // Remove the contract
     store.clearContractsForFile(contract.filePath);
@@ -120,7 +137,7 @@ describe("verifyAgainstSnapshot", () => {
       dominantPattern: "camelCase", confidence: 0.9,
       totalOccurrences: 50, examples: [], lastUpdated: 1,
     });
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // Add a new contract with wrong naming
     store.upsertContract(makeContract({
@@ -142,7 +159,7 @@ describe("verifyAgainstSnapshot", () => {
       dominantPattern: "camelCase", confidence: 0.9,
       totalOccurrences: 50, examples: [], lastUpdated: 1,
     });
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // The same contract still exists — should NOT trigger naming violation
     const result = verifyAgainstSnapshot(store, makeConfig());
@@ -155,7 +172,7 @@ describe("verifyAgainstSnapshot", () => {
       dominantPattern: "kebab-case", confidence: 0.9,
       totalOccurrences: 50, examples: [], lastUpdated: 1,
     });
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // Change the convention
     store.clearConventions();
@@ -177,7 +194,7 @@ describe("verifyAgainstSnapshot", () => {
       totalOccurrences: 50, examples: [], lastUpdated: 1,
     });
     store.upsertFile({ path: "/project/src/old-file.ts", hash: "h1", language: "typescript", lastScanned: 1 });
-    createBaselineSnapshot(store);
+    createSnapshot(store);
 
     // Add a new file with wrong naming
     store.upsertFile({ path: "/project/src/BadFile.ts", hash: "h2", language: "typescript", lastScanned: 2 });

@@ -19,6 +19,9 @@ export function registerBoundariesTool(server: McpServer, store: Store): void {
             (b) =>
               `## Layer: ${b.layerName} (Directory: \`${b.directoryPattern}/\`)\n` +
               `- Files: ${b.fileCount}\n` +
+              `- Source: ${b.source ?? "inferred"} (${Math.round((b.confidence ?? 0.5) * 100)}% confidence)\n` +
+              `- Role: ${b.role ?? "unknown"}\n` +
+              `- Observed imports: ${(b.observedImports ?? []).join(", ") || "none"}\n` +
               `- ✅ Allowed to import from: ${b.allowedImports.join(", ") || "none"}\n` +
               `- ❌ Forbidden to import from: ${b.forbiddenImports.join(", ") || "none"}`
           )

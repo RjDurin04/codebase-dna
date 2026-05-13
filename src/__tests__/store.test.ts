@@ -90,3 +90,34 @@ describe("Store conventions", () => {
     expect(store.getAllConventions().length).toBe(0);
   });
 });
+
+describe("Store call graph", () => {
+  test("upserts and queries call edges", () => {
+    store.upsertCallEdge({
+      callerFile: "/a.ts",
+      callerSymbol: "handler",
+      calleeName: "validate",
+      calleeKind: "identifier",
+      line: 3,
+      confidence: 0.85,
+    });
+
+    expect(store.getCallees("handler").map(e => e.calleeName)).toContain("validate");
+    expect(store.getCallers("validate").map(e => e.callerSymbol)).toContain("handler");
+  });
+
+  test("call edge cleanup follows file removal", () => {
+    store.upsertFile({ path: "/a.ts", hash: "h1", language: "typescript", lastScanned: 1 });
+    store.upsertCallEdge({
+      callerFile: "/a.ts",
+      callerSymbol: "handler",
+      calleeName: "validate",
+      calleeKind: "identifier",
+      line: 3,
+      confidence: 0.85,
+    });
+
+    store.removeFile("/a.ts");
+    expect(store.getCallees("handler")).toEqual([]);
+  });
+});

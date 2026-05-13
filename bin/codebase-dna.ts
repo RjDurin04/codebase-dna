@@ -4,13 +4,15 @@
  * CLI interface for codebase-dna.
  */
 import { Command } from "commander";
-import { resolve } from "node:path";
-import { writeFileSync, existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { loadConfig, getDefaultConfigContent } from "../src/config.js";
 import { Store } from "../src/store.js";
 import { fullScan } from "../src/scanner.js";
 import { Watcher } from "../src/watcher.js";
 import { DnaMcpServer } from "../src/server.js";
+import { generateDnaReport } from "../src/report.js";
+import { normalizePath } from "../src/utils.js";
 
 const program = new Command();
 
@@ -49,9 +51,128 @@ program
       console.log(`- Files processed: ${result.filesScanned}`);
       console.log(`- Conventions found: ${result.conventionsFound}`);
       console.log(`- Boundaries inferred: ${result.boundariesFound}`);
-      console.log(`- Contracts extracted: ${result.contractsFound}`);
+      console.log(`- Static contract signals extracted: ${result.contractsFound}`);
+      console.log(`- Call edges extracted: ${result.callEdgesFound}`);
+      console.log("Baseline accepted. Future verify runs compare against this snapshot by default.");
     } catch (err: any) {
       console.error(`Scan failed: ${err.message}`);
+      process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("accept-baseline")
+  .description("Scan the current codebase and accept it as the verification baseline")
+  .option("--rootDir <path>", "Root directory of the project to scan (defaults to cwd)")
+  .action(async (opts: { rootDir?: string }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    console.log(`Accepting codebase-dna baseline${rootDir ? ` on ${rootDir}` : ""}...`);
+    const config = loadConfig(rootDir);
+    const store = new Store(config);
+
+    try {
+      const result = await fullScan(config, store, true, true);
+      console.log(`\nBaseline accepted in ${result.durationMs}ms`);
+      console.log(`- Files processed: ${result.filesScanned}`);
+      console.log(`- Conventions found: ${result.conventionsFound}`);
+      console.log(`- Boundaries inferred: ${result.boundariesFound}`);
+      console.log(`- Static contract signals extracted: ${result.contractsFound}`);
+      console.log(`- Call edges extracted: ${result.callEdgesFound}`);
+    } catch (err: any) {
+      console.error(`Accept baseline failed: ${err.message}`);
+      process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("report")
+  .description("Generate a Markdown report of conventions, boundaries, contracts, and risks")
+  .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
+  .option("--out <path>", "Write the report to a Markdown file instead of stdout")
+  .option("--no-scan", "Use the existing analysis store without refreshing it")
+  .action(async (opts: { rootDir?: string; out?: string; scan?: boolean }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    const config = loadConfig(rootDir);
+    const store = new Store(config);
+
+    try {
+      if (opts.scan !== false) {
+        await fullScan(config, store, false);
+      }
+
+      const report = generateDnaReport(store, config);
+      if (opts.out) {
+        const outPath = resolve(opts.out);
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, report);
+        console.log(`Wrote report to ${outPath}`);
+      } else {
+        console.log(report);
+      }
+    } catch (err: any) {
+      console.error(`Report failed: ${err.message}`);
+      process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("callees <symbol>")
+  .description("List static calls made by a function or method")
+  .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
+  .option("--file <path>", "Optional file path to disambiguate the caller")
+  .option("--no-scan", "Use the existing analysis store without refreshing it")
+  .action(async (symbol: string, opts: { rootDir?: string; file?: string; scan?: boolean }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    const config = loadConfig(rootDir);
+    const store = new Store(config);
+
+    try {
+      if (opts.scan !== false) await fullScan(config, store, false);
+      const filePath = opts.file ? normalizePath(resolve(config.rootDir, opts.file)) : undefined;
+      const edges = store.getCallees(symbol, filePath);
+      if (edges.length === 0) {
+        console.log(`No callees found for ${symbol}.`);
+      } else {
+        for (const edge of edges) {
+          console.log(`${edge.callerSymbol} -> ${edge.calleeName} (${edge.calleeKind}, line ${edge.line}, ${Math.round(edge.confidence * 100)}%)`);
+        }
+      }
+    } catch (err: any) {
+      console.error(`Callees failed: ${err.message}`);
+      process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+
+program
+  .command("callers <symbol>")
+  .description("List static callers of a function or method")
+  .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
+  .option("--no-scan", "Use the existing analysis store without refreshing it")
+  .action(async (symbol: string, opts: { rootDir?: string; scan?: boolean }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    const config = loadConfig(rootDir);
+    const store = new Store(config);
+
+    try {
+      if (opts.scan !== false) await fullScan(config, store, false);
+      const edges = store.getCallers(symbol);
+      if (edges.length === 0) {
+        console.log(`No callers found for ${symbol}.`);
+      } else {
+        for (const edge of edges) {
+          console.log(`${edge.callerSymbol} (${edge.callerFile}:${edge.line}) -> ${edge.calleeName}`);
+        }
+      }
+    } catch (err: any) {
+      console.error(`Callers failed: ${err.message}`);
       process.exitCode = 1;
     } finally {
       store.close();
@@ -68,10 +189,10 @@ program
     console.error(`[Codebase-DNA] Root directory: ${config.rootDir}`);
     const store = new Store(config);
     
-    // Auto-scan on startup if no previous snapshot exists
-    const existingSnapshot = store.getLatestSnapshot();
-    if (!existingSnapshot) {
-      console.error("[Codebase-DNA] No existing scan data found — running initial scan...");
+    // Auto-scan on startup if no verification baseline exists.
+    const existingBaseline = store.getLatestSnapshot(true);
+    if (!existingBaseline) {
+      console.error("[Codebase-DNA] No existing baseline found — running initial scan...");
       try {
         const result = await fullScan(config, store);
         console.error(`[Codebase-DNA] Initial scan complete: ${result.filesScanned} files in ${result.durationMs}ms`);

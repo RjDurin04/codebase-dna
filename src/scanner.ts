@@ -29,6 +29,7 @@ export interface ScanResult {
   conventionsFound: number;
   boundariesFound: number;
   contractsFound: number;
+  callEdgesFound: number;
   durationMs: number;
 }
 
@@ -127,10 +128,20 @@ export async function fullScan(
 
     // Extract and store contracts
     store.clearContractsForFile(filePath);
+    store.clearCallEdgesForFile(filePath);
     const contracts = extractContracts(parseResult, filePath);
     for (const contract of contracts) {
       store.upsertContract(contract);
       contractCount++;
+    }
+
+    for (const fn of parseResult.functions) {
+      storeFunctionCalls(store, filePath, fn.name, fn.calls);
+    }
+    for (const cls of parseResult.classes) {
+      for (const method of cls.methods) {
+        storeFunctionCalls(store, filePath, `${cls.name}.${method.name}`, method.calls);
+      }
     }
   }
 
@@ -182,8 +193,28 @@ export async function fullScan(
     conventionsFound: conventions.length,
     boundariesFound: boundaries.length,
     contractsFound: contractCount,
+    callEdgesFound: store.getAllCallEdges().length,
     durationMs: Date.now() - startTime,
   };
+}
+
+function storeFunctionCalls(
+  store: Store,
+  filePath: string,
+  callerSymbol: string,
+  calls: Array<{ callee: string; kind: "identifier" | "member" | "new" | "dynamic"; line: number; confidence: number }>
+): void {
+  for (const call of calls) {
+    if (!call.callee || call.callee === "dynamic") continue;
+    store.upsertCallEdge({
+      callerFile: filePath,
+      callerSymbol,
+      calleeName: call.callee,
+      calleeKind: call.kind,
+      line: call.line,
+      confidence: call.confidence,
+    });
+  }
 }
 
 // Note: scanSingleFile was removed — it was deprecated in favor of fullScan.

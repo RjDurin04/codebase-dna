@@ -97,6 +97,8 @@ describe("extractContracts", () => {
     expect(c.exported).toBe(true);
     expect(c.throws).toContain("Error");
     expect(c.params[0].name).toBe("id");
+    expect(c.provenance).toBe("heuristic");
+    expect(c.confidence).toBeGreaterThan(0.7);
   });
 
   test("extracts class and method contracts", () => {
