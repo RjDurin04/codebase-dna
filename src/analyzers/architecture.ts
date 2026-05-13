@@ -8,20 +8,20 @@
  *   - Directories importing many others but imported by few = consumer (high layer)
  */
 import type { Store } from "../store.js";
-import type { ArchBoundary } from "../types.js";
+import type { ArchBoundary, BoundaryOverride } from "../types.js";
 import { now, getTopDir } from "../utils.js";
 
 function inferRole(dir: string): string {
   const parts = dir.split("/");
   const name = parts[parts.length - 1]?.toLowerCase() ?? "";
-  if (["routes", "route", "pages", "api", "controllers", "controller", "handlers", "handler"].includes(name)) return "entrypoint";
-  if (["services", "service", "usecases", "use-cases", "actions"].includes(name)) return "service";
+  if (["routes", "route", "pages", "api", "http", "controllers", "controller", "handlers", "handler", "middleware", "requests"].includes(name)) return "entrypoint";
+  if (["services", "service", "usecases", "use-cases", "actions", "jobs", "listeners", "policies"].includes(name)) return "service";
   if (["repositories", "repository", "repo", "dao"].includes(name)) return "repository";
-  if (["db", "database", "models", "model", "schema", "schemas"].includes(name)) return "data";
+  if (["db", "database", "models", "model", "schema", "schemas", "migrations", "seeders", "factories"].includes(name)) return "data";
   if (["utils", "util", "helpers", "helper", "shared", "lib", "core"].includes(name)) return "foundation";
   if (["tools", "tooling", "scripts", "bin", "cli"].includes(name)) return "tooling";
-  if (["config", "configs", "constants"].includes(name)) return "configuration";
-  if (["server", "app", "main"].includes(name)) return "composition";
+  if (["config", "configs", "constants", "providers"].includes(name)) return "configuration";
+  if (["server", "app", "main", "bootstrap"].includes(name)) return "composition";
   return "unknown";
 }
 
@@ -122,6 +122,10 @@ export function analyzeArchitecture(
 
     for (const otherDir of allDirs) {
       if (otherDir === dir) continue;
+      if (observedImports.includes(otherDir)) {
+        allowedImports.push(otherDir);
+        continue;
+      }
       const otherScore = scores.get(otherDir) ?? 0;
       // In permissive mode, allow imports within a small score gap (peer layers)
       const scoreGap = mode === "permissive" ? 1 : 0;
@@ -181,6 +185,71 @@ export function applyBoundaryOverrides(
   }
 
   return result;
+}
+
+export interface BoundarySuggestion {
+  note: string;
+  boundaryOverrides: BoundaryOverride[];
+  suggestionMetadata: Array<{
+    layer: string;
+    confidence: "high" | "medium" | "low";
+    confidenceScore: number;
+    warning?: string;
+  }>;
+  warnings: string[];
+}
+
+function confidenceLabel(score: number): "high" | "medium" | "low" {
+  if (score >= 0.75) return "high";
+  if (score >= 0.55) return "medium";
+  return "low";
+}
+
+export function suggestBoundaryOverrides(boundaries: ArchBoundary[]): BoundarySuggestion {
+  const sorted = [...boundaries].sort((a, b) => a.directoryPattern.localeCompare(b.directoryPattern));
+  const warnings: string[] = [
+    "These suggestions are advisory only. They are not enforced unless copied into codebase-dna.config.json as boundaryOverrides.",
+  ];
+
+  const boundaryOverrides: BoundaryOverride[] = [];
+  const suggestionMetadata: BoundarySuggestion["suggestionMetadata"] = [];
+
+  for (const boundary of sorted) {
+    if (boundary.source === "override") continue;
+
+    const confidenceScore = boundary.confidence ?? 0.5;
+    const label = confidenceLabel(confidenceScore);
+    let warning: string | undefined;
+
+    if (label === "low") {
+      warning = "Low confidence: review manually before enforcing.";
+    } else if ((boundary.observedImports ?? []).length > 0 && boundary.forbiddenImports.length > 0) {
+      warning = "Observed imports were kept allowed; forbidden imports are inferred from dependency direction only.";
+    }
+
+    boundaryOverrides.push({
+      layer: boundary.directoryPattern,
+      allowedImports: [...boundary.allowedImports].sort(),
+      forbiddenImports: [...boundary.forbiddenImports].sort(),
+    });
+    suggestionMetadata.push({
+      layer: boundary.directoryPattern,
+      confidence: label,
+      confidenceScore,
+      ...(warning ? { warning } : {}),
+    });
+  }
+
+  if (boundaryOverrides.length === 0) {
+    warnings.push("No inferred boundaries are available to suggest. Run a scan first or add more import edges.");
+  }
+
+  return {
+    note: "Copy boundaryOverrides into codebase-dna.config.json only after review. Suggested rules never become enforced automatically.",
+    boundaryOverrides,
+    suggestionMetadata,
+    warnings,
+  };
 }
 
 /** Check if an import from one file to another is allowed */

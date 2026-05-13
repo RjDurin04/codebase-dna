@@ -13,13 +13,14 @@ import { Watcher } from "../src/watcher.js";
 import { DnaMcpServer } from "../src/server.js";
 import { generateDnaReport } from "../src/report.js";
 import { normalizePath } from "../src/utils.js";
+import { suggestBoundaryOverrides } from "../src/analyzers/architecture.js";
 
 const program = new Command();
 
 program
   .name("codebase-dna")
   .description("Codebase intelligence layer for AI coding agents")
-  .version("1.0.0");
+  .version("1.1.0");
 
 program
   .command("init")
@@ -53,6 +54,8 @@ program
       console.log(`- Boundaries inferred: ${result.boundariesFound}`);
       console.log(`- Static contract signals extracted: ${result.contractsFound}`);
       console.log(`- Call edges extracted: ${result.callEdgesFound}`);
+      console.log(`- Resolved internal call edges: ${result.resolvedCallEdgesFound}`);
+      console.log(`- External call edges classified: ${result.externalCallEdgesFound}`);
       console.log("Baseline accepted. Future verify runs compare against this snapshot by default.");
     } catch (err: any) {
       console.error(`Scan failed: ${err.message}`);
@@ -80,6 +83,8 @@ program
       console.log(`- Boundaries inferred: ${result.boundariesFound}`);
       console.log(`- Static contract signals extracted: ${result.contractsFound}`);
       console.log(`- Call edges extracted: ${result.callEdgesFound}`);
+      console.log(`- Resolved internal call edges: ${result.resolvedCallEdgesFound}`);
+      console.log(`- External call edges classified: ${result.externalCallEdgesFound}`);
     } catch (err: any) {
       console.error(`Accept baseline failed: ${err.message}`);
       process.exitCode = 1;
@@ -122,6 +127,31 @@ program
   });
 
 program
+  .command("suggest-boundaries")
+  .description("Suggest advisory boundaryOverrides JSON from inferred architecture")
+  .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
+  .option("--no-scan", "Use the existing analysis store without refreshing it")
+  .action(async (opts: { rootDir?: string; scan?: boolean }) => {
+    const rootDir = opts.rootDir ? resolve(opts.rootDir) : undefined;
+    const config = loadConfig(rootDir);
+    const store = new Store(config);
+
+    try {
+      if (opts.scan !== false) {
+        await fullScan(config, store, false);
+      }
+
+      const suggestion = suggestBoundaryOverrides(store.getAllBoundaries());
+      console.log(JSON.stringify(suggestion, null, 2));
+    } catch (err: any) {
+      console.error(`Suggest boundaries failed: ${err.message}`);
+      process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+
+program
   .command("callees <symbol>")
   .description("List static calls made by a function or method")
   .option("--rootDir <path>", "Root directory of the project to analyze (defaults to cwd)")
@@ -140,7 +170,10 @@ program
         console.log(`No callees found for ${symbol}.`);
       } else {
         for (const edge of edges) {
-          console.log(`${edge.callerSymbol} -> ${edge.calleeName} (${edge.calleeKind}, line ${edge.line}, ${Math.round(edge.confidence * 100)}%)`);
+          const resolved = edge.targetSymbol
+            ? ` => ${edge.targetSymbol}${edge.targetFile ? ` [${edge.targetFile}]` : ""}`
+            : "";
+          console.log(`${edge.callerSymbol} -> ${edge.calleeName}${resolved} (${edge.calleeKind}, ${edge.resolution ?? "unresolved"}, line ${edge.line}, ${Math.round(edge.confidence * 100)}%)`);
         }
       }
     } catch (err: any) {
@@ -168,7 +201,10 @@ program
         console.log(`No callers found for ${symbol}.`);
       } else {
         for (const edge of edges) {
-          console.log(`${edge.callerSymbol} (${edge.callerFile}:${edge.line}) -> ${edge.calleeName}`);
+          const resolved = edge.targetSymbol
+            ? ` => ${edge.targetSymbol}${edge.targetFile ? ` [${edge.targetFile}]` : ""}`
+            : "";
+          console.log(`${edge.callerSymbol} (${edge.callerFile}:${edge.line}) -> ${edge.calleeName}${resolved} (${edge.resolution ?? "unresolved"})`);
         }
       }
     } catch (err: any) {
