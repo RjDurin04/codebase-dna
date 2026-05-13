@@ -8,6 +8,19 @@
 
 Runs 100% locally. Zero cost.
 
+## Documentation
+
+Start with [docs/getting-started.md](./docs/getting-started.md) if you are new to the project.
+
+Detailed docs:
+
+- [Getting Started](./docs/getting-started.md)
+- [Configuration](./docs/configuration.md)
+- [MCP Tools and CLI Commands](./docs/tools.md)
+- [Trust Model and Limits](./docs/trust-model.md)
+- [Benchmarks](./docs/benchmarks.md)
+- [Troubleshooting](./docs/troubleshooting.md)
+
 ## What Is It All About?
 
 Existing AI coding agents (like Cursor, Claude Code, GitHub Copilot CLI, Windsurf) can read files, but they don't natively infer the *implicit rules* of your codebase. `codebase-dna` acts as a static-analysis bridge by extracting three layers of evidence:

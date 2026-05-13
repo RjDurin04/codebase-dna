@@ -6,7 +6,8 @@
   "main": "dist/src/index.js",
   "files": [
     "dist/src",
-    "dist/bin"
+    "dist/bin",
+    "docs"
   ],
   "bin": {
     "codebase-dna": "dist/bin/codebase-dna.js"
