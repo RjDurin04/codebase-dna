@@ -72,7 +72,7 @@ npx -y codebase-dna@latest init --rootDir C:/Projects/my-app
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `rootDir` | current project root | Usually set with `--rootDir` instead of config. |
-| `include` | JS, TS, JSX, TSX, PHP patterns | Files to scan. |
+| `include` | JS, TS, JSX, TSX, PHP patterns | File patterns to consider for scanning. Unsupported extensions still require parser support before they are analyzed. |
 | `exclude` | dependencies, build output, tests, store | Files and folders to ignore. |
 | `conventionThreshold` | `0.75` | Minimum share needed before a pattern is treated as a convention. |
 | `maxDepth` | `3` | Limits depth used by some structural analysis. |
@@ -84,6 +84,34 @@ npx -y codebase-dna@latest init --rootDir C:/Projects/my-app
 | `namingExemptions` | common framework names | Names that should not count as naming violations. |
 | `maxFileSize` | `1048576` | Skip very large files to avoid scanning generated bundles. |
 | `boundaryOverrides` | `[]` | Explicit architecture rules chosen by your team. |
+
+## Supported Languages and include
+
+The `include` field is a file matching rule. It does not add parser support by itself.
+
+Currently analyzed extensions:
+
+```text
+.ts, .tsx, .js, .jsx, .mts, .cts, .mjs, .cjs, .php
+```
+
+You can write this:
+
+```json
+{
+  "include": ["**/*.{ts,tsx,js,jsx,php,py}"]
+}
+```
+
+But `.py` files will still be skipped because Python parsing is not implemented yet.
+
+To support another language, the project needs:
+
+- language detection for the extension
+- a parser for that language
+- import/function/class/call extraction
+- contract extraction
+- tests and benchmark fixtures
 
 ## Understanding layerDepth
 
@@ -234,4 +262,3 @@ Lower it when the project is small or inconsistent:
 ```
 
 Lower thresholds produce more suggestions, but they can also make weaker patterns look more important than they are.
-

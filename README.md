@@ -170,6 +170,9 @@ You can also set the `CODEBASE_DNA_ROOT` environment variable instead of using `
 }
 ```
 
+> [!NOTE]
+> `include` controls which files are considered for scanning, but only supported languages are parsed. Adding extensions such as `py` to `include` will not enable Python analysis until a Python parser is implemented.
+
 ### Available MCP Tools
 
 Once connected, your AI agent will have access to 14 native tools:

@@ -85,6 +85,8 @@ Use the default unless you have a reason to narrow it:
 }
 ```
 
+Adding another extension to `include` does not automatically add language support. For example, adding `py` will match Python files, but they will still be skipped until Python parsing is implemented.
+
 ## dna_can_import Only Warns Instead of Failing
 
 This is expected for inferred architecture.
@@ -204,4 +206,3 @@ npx -y codebase-dna@latest accept-baseline --rootDir C:/Projects/my-app
 ```
 
 Do this only after reviewing the reported drift.
-
