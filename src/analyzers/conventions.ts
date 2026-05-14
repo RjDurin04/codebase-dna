@@ -58,6 +58,22 @@ function addCount(
   }
 }
 
+function isNamingExempt(name: string, namingExemptions?: string[]): boolean {
+  const exemptions = namingExemptions ?? ["index", "main", "cli", "api", "app", "server"];
+  return exemptions.includes(name.toLowerCase());
+}
+
+function addNamingCount(
+  counter: PatternCounter,
+  name: string,
+  example: { file: string; code: string; line: number },
+  namingExemptions?: string[]
+): void {
+  if (isNamingExempt(name, namingExemptions)) return;
+  const style = detectNamingStyle(name, namingExemptions);
+  addCount(counter, style, style === "unknown" ? undefined : example);
+}
+
 /** Accumulate conventions from a single file's parse result */
 export function accumulateFile(
   acc: ConventionAccumulator,
@@ -69,18 +85,12 @@ export function accumulateFile(
 
   // File naming
   const fileName = basename(filePath, extname(filePath));
-  const fileStyle = detectNamingStyle(fileName, namingExemptions);
-  if (fileStyle !== "unknown") {
-    addCount(acc.fileNaming, fileStyle, { file: filePath, code: fileName, line: 0 });
-  }
+  addNamingCount(acc.fileNaming, fileName, { file: filePath, code: fileName, line: 0 }, namingExemptions);
 
   // Variable naming
   for (const v of parseResult.variableDeclarations) {
     if (v.name.length > 1 && !v.name.startsWith("_")) {
-      const style = detectNamingStyle(v.name, namingExemptions);
-      if (style !== "unknown") {
-        addCount(acc.variableNaming, style, { file: filePath, code: v.name, line: v.line });
-      }
+      addNamingCount(acc.variableNaming, v.name, { file: filePath, code: v.name, line: v.line }, namingExemptions);
     }
     // Variable declaration kind (const vs let vs var). PHP variables do not
     // have comparable declaration keywords, so they only contribute naming.
@@ -92,19 +102,13 @@ export function accumulateFile(
   // Function naming
   for (const fn of parseResult.functions) {
     if (fn.name !== "anonymous" && fn.name.length > 1) {
-      const style = detectNamingStyle(fn.name, namingExemptions);
-      if (style !== "unknown") {
-        addCount(acc.functionNaming, style, { file: filePath, code: fn.name, line: fn.line });
-      }
+      addNamingCount(acc.functionNaming, fn.name, { file: filePath, code: fn.name, line: fn.line }, namingExemptions);
     }
   }
 
   // Class naming
   for (const cls of parseResult.classes) {
-    const style = detectNamingStyle(cls.name, namingExemptions);
-    if (style !== "unknown") {
-      addCount(acc.classNaming, style, { file: filePath, code: cls.name, line: cls.line });
-    }
+    addNamingCount(acc.classNaming, cls.name, { file: filePath, code: cls.name, line: cls.line }, namingExemptions);
   }
 
   // Import style (named vs default)
@@ -205,14 +209,16 @@ export function resolveConventions(
     if (entries.length === 0) continue;
 
     const total = entries.reduce((sum, [, v]) => sum + v.count, 0);
+    const knownEntries = entries.filter(([variant]) => variant !== "unknown");
+    if (knownEntries.length === 0) continue;
     // Sort by count descending
-    entries.sort((a, b) => b[1].count - a[1].count);
+    knownEntries.sort((a, b) => b[1].count - a[1].count);
 
-    const [dominantVariant, dominantData] = entries[0];
+    const [dominantVariant, dominantData] = knownEntries[0];
     const confidence = total > 0 ? dominantData.count / total : 0;
     const conf = Math.round(confidence * 100) / 100;
 
-    if (conf >= threshold) {
+    if (conf >= threshold || dominantData.count >= 2) {
       conventions.push({
         category,
         name,

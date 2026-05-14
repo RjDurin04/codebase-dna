@@ -29,6 +29,16 @@ describe("Path traversal guard logic", () => {
   });
 });
 
+describe("normalizePath", () => {
+  test("normalizes separators and dot segments", () => {
+    expect(normalizePath("C:\\project\\src\\..\\lib\\file.ts")).toBe("C:/project/lib/file.ts");
+  });
+
+  test("keeps glob patterns intact", () => {
+    expect(normalizePath("src\\**\\*.ts")).toBe("src/**/*.ts");
+  });
+});
+
 describe("detectNamingStyle", () => {
   test("detects kebab-case", () => {
     expect(detectNamingStyle("my-component")).toBe("kebab-case");

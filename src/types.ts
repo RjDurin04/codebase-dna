@@ -45,6 +45,14 @@ export interface ConventionExample {
   line: number;
 }
 
+/** User-pinned convention signal. Useful when statistics are weak or mixed. */
+export interface ConventionOverride {
+  category: ConventionCategory;
+  dominantPattern: string;
+  name?: string;
+  confidence?: number;
+}
+
 /** An inferred architectural boundary */
 export interface ArchBoundary {
   id?: number;
@@ -160,11 +168,15 @@ export interface DnaConfig {
   conventionThreshold: number;
   maxDepth: number;
   layerDepth: number;
+  permissiveScoreGap: number;
   storeDir: string;
   aliasPatterns: string[];
   aliasSourceDirs: string[];  // directories to probe when resolving aliases (replaces hardcoded "src")
   architectureMode: "strict" | "permissive";
   namingExemptions: string[];
+  conventionOverrides: ConventionOverride[];  // user-pinned conventions when statistical signals are weak
+  boundaryRoleHints: Record<string, string>;  // optional directory-name -> role hints for non-standard names
   boundaryOverrides: BoundaryOverride[];  // user-pinned architecture rules (use "(root)" for root files)
   maxFileSize: number;  // skip files larger than this (bytes) to prevent OOM on generated/minified bundles
+  readOnly?: boolean;  // MCP serve mode: block scan/baseline writes and skip the watcher
 }

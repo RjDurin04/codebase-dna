@@ -19,6 +19,7 @@ Detailed docs:
 - [MCP Tools and CLI Commands](./docs/tools.md)
 - [Trust Model and Limits](./docs/trust-model.md)
 - [Benchmarks](./docs/benchmarks.md)
+- [Security Notes](./docs/security.md)
 - [Troubleshooting](./docs/troubleshooting.md)
 
 ## What Is It All About?
@@ -43,7 +44,7 @@ When you tell an AI agent to "Add a payment processing service", it might:
 - **`AGENTS.md` / `.cursorrules`**: Require manual updates and go stale quickly.
 - **ESLint / Prettier**: Enforce *configured* rules, but don't *discover* what the codebase actually does.
 - **Codegraph / GitNexus**: Map import relationships but miss conventions and static contract signals.
-- **Sourcegraph**: Cloud-based and expensive.
+- **Full code intelligence platforms (Sourcegraph, SonarQube, CodeScene, etc.)**: Much broader and deeper, but heavier to adopt. `codebase-dna` aims to be the local, lightweight MCP context layer that agents can query before edits.
 
 **What codebase-dna does differently:**
 - **Auto-discovery**: Zero manual rule writing. It scans and summarizes evidence from your existing code.
@@ -128,7 +129,8 @@ You can also set the `CODEBASE_DNA_ROOT` environment variable instead of using `
 
 **Step 3: Restart and Scan**
 1. Restart your AI application to load the new configuration.
-2. Open a chat in your AI tool and say: **"Please use the `dna_scan` tool to run a full scan of this project."**
+2. Open a chat in your AI tool and say: **"Please use the `dna_scan` tool to refresh analysis for this project."**
+3. After you review the initial report/context and trust the current state, run **`dna_accept_baseline`** once so future `dna_verify` checks have a trusted comparison point.
 
 > [!NOTE]  
 > **Generated Files:** Once the scan runs successfully, `codebase-dna` will automatically create a `.codebase-dna` folder in your project directory to store the analyzed knowledge. **Add `.codebase-dna/` to your project's `.gitignore` file.**
@@ -176,7 +178,7 @@ You can also set the `CODEBASE_DNA_ROOT` environment variable instead of using `
 ### Available MCP Tools
 
 Once connected, your AI agent will have access to 14 native tools:
-- `dna_scan`: Triggers a full scan and establishes a verification baseline.
+- `dna_scan`: Refreshes analysis without changing the verification baseline.
 - `dna_conventions`: Retrieves discovered coding conventions and patterns.
 - `dna_check_style`: Verifies if a proposed code snippet adheres to local styles.
 - `dna_boundaries`: Explains the architectural layers and directory structures.
@@ -203,9 +205,12 @@ Once connected, your AI agent will have access to 14 native tools:
 
 ### CLI Commands
 
-- `codebase-dna scan --rootDir <path>`: Scan and establish a baseline.
+- `codebase-dna scan --rootDir <path>`: Refresh analysis without changing the baseline.
 - `codebase-dna accept-baseline --rootDir <path>`: Accept the current state as the new baseline.
+- `codebase-dna verify --rootDir <path>`: Verify current analysis against the accepted baseline.
 - `codebase-dna report --rootDir <path> --out DNA_REPORT.md`: Generate a Markdown intelligence report.
+- `codebase-dna doctor --rootDir <path>`: Check root detection, store readiness, aliases, and baseline status.
+- `codebase-dna mcp-config cursor --rootDir <path>`: Print ready-to-paste MCP config.
 - `codebase-dna suggest-boundaries --rootDir <path>`: Print advisory boundary override suggestions.
 - `codebase-dna callees <symbol> --rootDir <path>`: List static calls from a symbol.
 - `codebase-dna callers <symbol> --rootDir <path>`: List static callers of a symbol.

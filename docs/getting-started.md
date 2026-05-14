@@ -60,8 +60,10 @@ node dist/bin/codebase-dna.js scan --rootDir C:/Projects/my-app
 Expected result:
 
 ```text
-Scan complete
-- Files processed: ...
+Analysis refreshed
+- Files discovered: ...
+- Files analyzed: ...
+- Files skipped: ...
 - Conventions found: ...
 - Boundaries inferred: ...
 - Static contract signals extracted: ...
@@ -80,6 +82,12 @@ Add this directory to the scanned project's `.gitignore`:
 
 ```gitignore
 .codebase-dna/
+```
+
+The `scan` command does not accept a verification baseline. After you inspect the report and trust the current state, run:
+
+```bash
+npx -y codebase-dna@latest accept-baseline --rootDir C:/Projects/my-app
 ```
 
 ## Step 2: Generate a Report
@@ -194,6 +202,10 @@ Use dna_scan to scan this project before editing.
 ```
 
 ```text
+After I review the initial state, use dna_accept_baseline to accept it as the trusted baseline.
+```
+
+```text
 Use dna_context before implementing this feature, then follow the discovered conventions.
 ```
 
@@ -230,6 +242,6 @@ A healthy setup usually has:
 5. Add MCP config.
 6. Restart your AI tool.
 7. Ask the agent to call `dna_scan`.
-8. Ask the agent to call `dna_context` before substantial edits.
-9. Ask the agent to call `dna_verify` after edits.
-
+8. Review the report/context, then accept the first trusted baseline.
+9. Ask the agent to call `dna_context` before substantial edits.
+10. Ask the agent to call `dna_verify` after edits.

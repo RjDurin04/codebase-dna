@@ -11,9 +11,11 @@ function makeConfig(): DnaConfig {
     rootDir: TEST_ROOT,
     include: [], exclude: [],
     conventionThreshold: 0.75, maxDepth: 3, layerDepth: 2,
+    permissiveScoreGap: 1,
     storeDir: join(TEST_ROOT, ".codebase-dna"),
     aliasPatterns: [], aliasSourceDirs: [],
     architectureMode: "strict", namingExemptions: [],
+    conventionOverrides: [], boundaryRoleHints: {},
     boundaryOverrides: [], maxFileSize: 1_048_576,
   };
 }
@@ -75,6 +77,21 @@ describe("Store snapshots", () => {
     // Should have at most 10 non-baseline snapshots after retention
     const snap = store.getLatestSnapshot(false);
     expect(snap).toBeDefined();
+    const count = (store as any).db.prepare("SELECT COUNT(*) AS count FROM snapshots WHERE is_baseline = 0").get().count;
+    expect(count).toBe(10);
+  });
+
+  test("retention policy caps baseline snapshots at 5 after insert", () => {
+    for (let i = 0; i < 8; i++) {
+      store.createSnapshot({
+        createdAt: Date.now() + i, contractsHash: `c${i}`, conventionsHash: "v",
+        boundariesHash: "b", contractsJson: "[]", conventionsJson: "[]",
+        boundariesJson: "[]", importEdgesJson: "[]", filesJson: "[]",
+        isBaseline: true,
+      });
+    }
+    const count = (store as any).db.prepare("SELECT COUNT(*) AS count FROM snapshots WHERE is_baseline = 1").get().count;
+    expect(count).toBe(5);
   });
 });
 
@@ -125,5 +142,33 @@ describe("Store call graph", () => {
 
     store.removeFile("/a.ts");
     expect(store.getCallees("handler")).toEqual([]);
+  });
+
+  test("getCallers uses exact and leaf matches without substring false positives", () => {
+    store.upsertCallEdge({
+      callerFile: "/a.ts",
+      callerSymbol: "handler",
+      calleeName: "repo.find",
+      calleeKind: "member",
+      line: 3,
+      confidence: 0.85,
+      targetFile: "/repo.ts",
+      targetSymbol: "UserRepo.find",
+      resolution: "import",
+    });
+    store.upsertCallEdge({
+      callerFile: "/b.ts",
+      callerSymbol: "other",
+      calleeName: "repo.refind",
+      calleeKind: "member",
+      line: 4,
+      confidence: 0.85,
+      targetFile: "/repo.ts",
+      targetSymbol: "UserRepo.refind",
+      resolution: "import",
+    });
+
+    expect(store.getCallers("find").map(e => e.callerSymbol)).toEqual(["handler"]);
+    expect(store.getCallers("UserRepo.find").map(e => e.callerSymbol)).toEqual(["handler"]);
   });
 });

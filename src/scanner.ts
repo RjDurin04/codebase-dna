@@ -4,10 +4,10 @@
  */
 import fg from "fast-glob";
 import stripJsonComments from "strip-json-comments";
-import { resolve, dirname } from "node:path";
+import { resolve, dirname, extname } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { parseFile } from "./parser.js";
-import type { ParsedCall, ParsedFunction, ParsedImportBinding, ParseResult } from "./parser.js";
+import type { ParsedCall, ParsedExport, ParsedFunction, ParsedImport, ParsedImportBinding, ParseResult } from "./parser.js";
 import { Store } from "./store.js";
 import {
   createAccumulator,
@@ -16,7 +16,7 @@ import {
 } from "./analyzers/conventions.js";
 import { analyzeArchitecture, applyBoundaryOverrides } from "./analyzers/architecture.js";
 import { extractContracts } from "./analyzers/contracts.js";
-import type { DnaConfig, Convention, ArchBoundary } from "./types.js";
+import type { DnaConfig, Convention, ArchBoundary, ConventionCategory } from "./types.js";
 import {
   readFileWithHash,
   detectLanguage,
@@ -26,7 +26,10 @@ import {
 } from "./utils.js";
 
 export interface ScanResult {
+  filesDiscovered: number;
   filesScanned: number;
+  filesSkipped: number;
+  oversizedFilesSkipped: number;
   conventionsFound: number;
   boundariesFound: number;
   contractsFound: number;
@@ -49,8 +52,8 @@ export interface FileSignalScanResult {
 export async function fullScan(
   config: DnaConfig,
   store: Store,
-  createSnapshot: boolean = true,
-  isBaseline: boolean = true
+  createSnapshot: boolean = false,
+  isBaseline: boolean = false
 ): Promise<ScanResult> {
   const startTime = Date.now();
 
@@ -86,18 +89,30 @@ export async function fullScan(
   // Step 2: Parse each file
   const conventionAcc = createAccumulator();
   let contractCount = 0;
+  let filesScanned = 0;
+  let filesSkipped = 0;
+  let oversizedFilesSkipped = 0;
 
   for (const filePath of filePaths) {
     const language = detectLanguage(filePath);
-    if (!language) continue;
+    if (!language) {
+      filesSkipped++;
+      continue;
+    }
 
     const fileData = readFileWithHash(filePath);
-    if (!fileData) continue;
+    if (!fileData) {
+      filesSkipped++;
+      continue;
+    }
 
     // Skip oversized files to prevent OOM on generated/minified bundles
     const byteSize = Buffer.byteLength(fileData.content, "utf-8");
     if (byteSize > config.maxFileSize) {
       console.warn(`[codebase-dna] Skipping oversized file (${(byteSize / 1024).toFixed(0)}KB > ${(config.maxFileSize / 1024).toFixed(0)}KB limit): ${filePath}`);
+      store.removeFile(filePath);
+      filesSkipped++;
+      oversizedFilesSkipped++;
       continue;
     }
 
@@ -108,6 +123,7 @@ export async function fullScan(
 
     // Parse the file
     const parseResult = parseFile(fileData.content, language, filePath);
+    filesScanned++;
 
     // Track the file
     store.upsertFile({
@@ -127,9 +143,8 @@ export async function fullScan(
     const tsConfigPaths = getTsConfigPaths(config.rootDir);
     const importBindings = new Map<string, ImportBindingTarget>();
     for (const imp of parseResult.imports) {
-      // Skip type-only imports — they don't create runtime dependencies
-      // and should not influence architectural boundary inference
-      if (imp.isTypeOnly) continue;
+      // Type-only imports do not create runtime dependencies, but they are
+      // still useful architecture and typed call-resolution evidence.
 
       const isRelative = imp.source.startsWith(".");
       const isSubpath = imp.source.startsWith("#");
@@ -141,7 +156,10 @@ export async function fullScan(
         if (resolvedTarget && !resolvedTarget.includes("node_modules") && !resolvedTarget.includes("/vendor/")) {
           store.upsertImportEdge(filePath, resolvedTarget, imp.specifiers);
           for (const binding of imp.bindings ?? []) {
-            importBindings.set(binding.local, resolveImportedBinding(config, binding, resolvedTarget));
+            importBindings.set(binding.local, {
+              ...resolveImportedBinding(config, binding, resolvedTarget),
+              isTypeOnly: imp.isTypeOnly,
+            });
           }
         }
       }
@@ -154,9 +172,14 @@ export async function fullScan(
             targetFile: null,
             external: true,
             source: imp.source,
+            isTypeOnly: imp.isTypeOnly,
           });
         }
       }
+    }
+    for (const exp of parseResult.exports) {
+      const reExport = exportToImportLike(exp);
+      if (reExport) recordImportLike(config, store, filePath, language, reExport, importBindings, tsConfigPaths);
     }
 
     // Extract and store contracts
@@ -185,16 +208,23 @@ export async function fullScan(
 
   store.transaction(() => {
     store.clearConventions();
-    conventions = resolveConventions(
+    conventions = applyConventionOverrides(resolveConventions(
       conventionAcc,
       config.conventionThreshold
-    );
+    ), config, now());
     for (const conv of conventions) {
       store.upsertConvention(conv);
     }
 
     store.clearBoundaries();
-    let inferred = analyzeArchitecture(store, config.rootDir, config.layerDepth, config.architectureMode);
+    let inferred = analyzeArchitecture(
+      store,
+      config.rootDir,
+      config.layerDepth,
+      config.architectureMode,
+      config.permissiveScoreGap,
+      config.boundaryRoleHints
+    );
     boundaries = applyBoundaryOverrides(inferred, config.boundaryOverrides);
     for (const boundary of boundaries) {
       store.upsertBoundary(boundary);
@@ -227,7 +257,10 @@ export async function fullScan(
   const externalCallEdges = callEdges.filter((edge) => edge.resolution === "external");
 
   return {
-    filesScanned: filePaths.length,
+    filesDiscovered: filePaths.length,
+    filesScanned,
+    filesSkipped,
+    oversizedFilesSkipped,
     conventionsFound: conventions.length,
     boundariesFound: boundaries.length,
     contractsFound: contractCount,
@@ -272,6 +305,7 @@ export function scanFileStaticSignals(
 
   const byteSize = Buffer.byteLength(fileData.content, "utf-8");
   if (byteSize > config.maxFileSize) {
+    store.removeFile(normalizedPath);
     return {
       filePath: normalizedPath,
       contractsFound: 0,
@@ -299,7 +333,8 @@ export function scanFileStaticSignals(
     const tsConfigPaths = getTsConfigPaths(config.rootDir);
     const importBindings = new Map<string, ImportBindingTarget>();
     for (const imp of parseResult.imports) {
-      if (imp.isTypeOnly) continue;
+      // Type-only imports do not create runtime dependencies, but they are
+      // still useful architecture and typed call-resolution evidence.
 
       const isRelative = imp.source.startsWith(".");
       const isSubpath = imp.source.startsWith("#");
@@ -311,7 +346,10 @@ export function scanFileStaticSignals(
           store.upsertImportEdge(normalizedPath, resolvedTarget, imp.specifiers);
           importEdgesFound++;
           for (const binding of imp.bindings ?? []) {
-            importBindings.set(binding.local, resolveImportedBinding(config, binding, resolvedTarget));
+            importBindings.set(binding.local, {
+              ...resolveImportedBinding(config, binding, resolvedTarget),
+              isTypeOnly: imp.isTypeOnly,
+            });
           }
         }
       }
@@ -324,8 +362,15 @@ export function scanFileStaticSignals(
             targetFile: null,
             external: true,
             source: imp.source,
+            isTypeOnly: imp.isTypeOnly,
           });
         }
+      }
+    }
+    for (const exp of parseResult.exports) {
+      const reExport = exportToImportLike(exp);
+      if (reExport && recordImportLike(config, store, normalizedPath, language, reExport, importBindings, tsConfigPaths)) {
+        importEdgesFound++;
       }
     }
 
@@ -364,6 +409,130 @@ interface ImportBindingTarget {
   targetFile: string | null;
   external?: boolean;
   source?: string;
+  isTypeOnly?: boolean;
+}
+
+type ImportLike = Pick<ParsedImport, "source" | "specifiers" | "bindings" | "isTypeOnly">;
+
+function isInternalImportSource(
+  config: DnaConfig,
+  language: string,
+  source: string,
+  tsConfigPaths: Map<string, string>
+): boolean {
+  const isRelative = source.startsWith(".");
+  const isSubpath = source.startsWith("#");
+  const isAlias = config.aliasPatterns.some((p) => source.startsWith(p)) ||
+    Array.from(tsConfigPaths.keys()).some((p) => source === p || source.startsWith(p + "/"));
+  const isPhpNamespace = language === "php" && source.includes("\\");
+  return isRelative || isAlias || isSubpath || isPhpNamespace;
+}
+
+function addExternalImportBindings(
+  importBindings: Map<string, ImportBindingTarget>,
+  imp: ImportLike
+): void {
+  for (const binding of imp.bindings ?? []) {
+    importBindings.set(binding.local, {
+      imported: binding.imported,
+      local: binding.local,
+      kind: binding.kind,
+      targetFile: null,
+      external: true,
+      source: imp.source,
+      isTypeOnly: imp.isTypeOnly,
+    });
+  }
+}
+
+function recordImportLike(
+  config: DnaConfig,
+  store: Store,
+  fromFile: string,
+  language: string,
+  imp: ImportLike,
+  importBindings: Map<string, ImportBindingTarget>,
+  tsConfigPaths: Map<string, string>
+): boolean {
+  const isInternal = isInternalImportSource(config, language, imp.source, tsConfigPaths);
+  if (!isInternal) {
+    addExternalImportBindings(importBindings, imp);
+    return false;
+  }
+
+  const resolvedTarget = resolveImportPath(fromFile, imp.source, config.rootDir, config.aliasPatterns, config.aliasSourceDirs);
+  if (!resolvedTarget || resolvedTarget.includes("node_modules") || resolvedTarget.includes("/vendor/")) {
+    return false;
+  }
+
+  store.upsertImportEdge(fromFile, resolvedTarget, imp.specifiers);
+  for (const binding of imp.bindings ?? []) {
+    importBindings.set(binding.local, {
+      ...resolveImportedBinding(config, binding, resolvedTarget),
+      isTypeOnly: imp.isTypeOnly,
+    });
+  }
+  return true;
+}
+
+function exportToImportLike(exp: ParsedExport): ImportLike | null {
+  if (!exp.source) return null;
+  if (exp.name === "*") {
+    return {
+      source: exp.source,
+      specifiers: ["*"],
+      bindings: [],
+      isTypeOnly: false,
+    };
+  }
+  return {
+    source: exp.source,
+    specifiers: [exp.name],
+    bindings: [{
+      imported: exp.local ?? exp.name,
+      local: exp.name,
+      kind: "named",
+    }],
+    isTypeOnly: false,
+  };
+}
+
+const CONVENTION_NAMES: Record<ConventionCategory, string> = {
+  naming_files: "File naming",
+  naming_variables: "Variable naming",
+  naming_functions: "Function naming",
+  naming_classes: "Class naming",
+  imports_style: "Import style",
+  async_pattern: "Async pattern",
+  error_handling: "Error handling",
+  export_style: "Export style",
+  type_style: "Type definition style",
+  function_style: "Function style",
+  variable_declarations: "Variable declarations",
+};
+
+function applyConventionOverrides(
+  conventions: Convention[],
+  config: DnaConfig,
+  timestamp: number
+): Convention[] {
+  if (config.conventionOverrides.length === 0) return conventions;
+
+  const byCategory = new Map(conventions.map((convention) => [convention.category, convention]));
+  for (const override of config.conventionOverrides) {
+    const existing = byCategory.get(override.category);
+    byCategory.set(override.category, {
+      category: override.category,
+      name: override.name ?? existing?.name ?? CONVENTION_NAMES[override.category],
+      dominantPattern: override.dominantPattern,
+      confidence: override.confidence ?? 1,
+      totalOccurrences: existing?.totalOccurrences ?? 0,
+      examples: existing?.examples ?? [],
+      lastUpdated: timestamp,
+    });
+  }
+
+  return [...byCategory.values()];
 }
 
 interface CallResolutionContext {
@@ -371,6 +540,7 @@ interface CallResolutionContext {
   importBindings: Map<string, ImportBindingTarget>;
   localFunctions: Set<string>;
   localClasses: Set<string>;
+  typeAliases: Map<string, string>;
 }
 
 function getParseResultForFile(filePath: string): ParseResult | null {
@@ -444,16 +614,30 @@ function createCallResolutionContext(
     importBindings,
     localFunctions: new Set(parseResult.functions.map((fn) => fn.name)),
     localClasses: new Set(parseResult.classes.map((cls) => cls.name)),
+    typeAliases: new Map(parseResult.typeAliases.map((alias) => [alias.name, alias.target])),
   };
 }
 
 function leafTypeName(typeName: string | null): string | null {
   if (!typeName) return null;
-  const firstUnionMember = typeName.split("|")[0]?.trim();
+  const firstUnionMember = typeName.split(/[|&]/)[0]?.trim();
   if (!firstUnionMember) return null;
-  const withoutNullable = firstUnionMember.replace(/^\?/, "");
-  const withoutArray = withoutNullable.replace(/\[\]$/, "");
-  const withoutGeneric = withoutArray.replace(/<.*>$/, "");
+  const withoutNullable = firstUnionMember.replace(/^\?/, "").trim();
+  const withoutArray = withoutNullable.replace(/(\[\])+$/, "");
+  let genericDepth = 0;
+  let withoutGeneric = "";
+  for (const char of withoutArray) {
+    if (char === "<") {
+      genericDepth++;
+      continue;
+    }
+    if (char === ">") {
+      genericDepth = Math.max(0, genericDepth - 1);
+      continue;
+    }
+    if (genericDepth === 0) withoutGeneric += char;
+  }
+  withoutGeneric = withoutGeneric.trim();
   const leaf = withoutGeneric.split(/[\\.]/).pop();
   return leaf && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(leaf) ? leaf : null;
 }
@@ -524,7 +708,9 @@ function resolveTypedMemberTarget(
   context: CallResolutionContext,
   resolution: "param-type" | "local-alias"
 ): { targetFile: string | null; targetSymbol: string | null; resolution: "param-type" | "local-alias" | "external" } | null {
-  const typeLeaf = leafTypeName(typeName) ?? typeName;
+  const initialTypeLeaf = leafTypeName(typeName) ?? typeName;
+  const aliasTarget = context.typeAliases.get(initialTypeLeaf);
+  const typeLeaf = aliasTarget ? (leafTypeName(aliasTarget) ?? aliasTarget) : initialTypeLeaf;
   const typeImport = context.importBindings.get(typeLeaf);
   if (typeImport) {
     const targetSymbol = `${importedSymbolName(typeImport)}.${memberName}`;
@@ -668,10 +854,6 @@ function storeFunctionCalls(
   return count;
 }
 
-// Note: scanSingleFile was removed — it was deprecated in favor of fullScan.
-// The watcher now always delegates to fullScan for correctness (conventions
-// are statistical and require full-codebase data).
-
 /** Cached tsconfig / jsconfig path maps keyed by rootDir. Evicted after 50 entries to prevent leaks. */
 const tsConfigCache = new Map<string, Map<string, string>>();
 const packageImportsCache = new Map<string, Map<string, string>>();
@@ -695,6 +877,37 @@ function evictIfNeeded(cache: Map<string, unknown>): void {
   }
 }
 
+function readTsConfigWithExtends(configPath: string, seen: Set<string> = new Set()): any | null {
+  const normalized = normalizePath(configPath);
+  if (seen.has(normalized) || !existsSync(configPath)) return null;
+  seen.add(normalized);
+
+  try {
+    const raw = readFileSync(configPath, "utf-8");
+    const config = JSON.parse(stripJsonComments(raw, { trailingCommas: true }));
+    const extendsPaths = config?.extends
+      ? (Array.isArray(config.extends) ? config.extends : [config.extends])
+      : [];
+
+    for (const extPath of extendsPaths) {
+      if (typeof extPath !== "string") continue;
+      const candidate = resolve(dirname(configPath), extPath);
+      const resolvedExt = extname(candidate) ? candidate : `${candidate}.json`;
+      const extConfig = readTsConfigWithExtends(resolvedExt, seen);
+      if (extConfig) {
+        config.compilerOptions = {
+          ...(extConfig?.compilerOptions || {}),
+          ...(config?.compilerOptions || {}),
+        };
+      }
+    }
+
+    return config;
+  } catch {
+    return null;
+  }
+}
+
 function getTsConfigPaths(rootDir: string): Map<string, string> {
   if (tsConfigCache.has(rootDir)) return tsConfigCache.get(rootDir)!;
   const map = new Map<string, string>();
@@ -702,30 +915,7 @@ function getTsConfigPaths(rootDir: string): Map<string, string> {
     const path = resolve(rootDir, fileName);
     if (!existsSync(path)) continue;
     try {
-      const raw = readFileSync(path, "utf-8");
-      let config: any;
-      try {
-        config = JSON.parse(stripJsonComments(raw, { trailingCommas: true }));
-      } catch {
-        // ignore malformed tsconfig / jsconfig
-      }
-
-      // Basic support for 'extends'
-      if (config?.extends) {
-        const extendsPaths = Array.isArray(config.extends) ? config.extends : [config.extends];
-        for (const extPath of extendsPaths) {
-          const resolvedExt = resolve(rootDir, extPath);
-          if (existsSync(resolvedExt)) {
-            try {
-              const extRaw = readFileSync(resolvedExt, "utf-8");
-              const extConfig = JSON.parse(stripJsonComments(extRaw, { trailingCommas: true }));
-              config.compilerOptions = { ...(extConfig?.compilerOptions || {}), ...(config?.compilerOptions || {}) };
-            } catch {
-              // ignore malformed extends
-            }
-          }
-        }
-      }
+      const config = readTsConfigWithExtends(path);
 
       const paths = config?.compilerOptions?.paths as Record<string, string[]> | undefined;
       const baseUrl = (config?.compilerOptions?.baseUrl as string | undefined) ?? ".";

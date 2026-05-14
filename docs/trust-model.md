@@ -136,6 +136,20 @@ Project-wide analyses are refreshed by debounced full scans:
 
 Reports and context include analysis freshness so users can see when data was last scanned.
 
+## Baseline Trust
+
+`dna_scan` and `codebase-dna scan` refresh the local analysis store only. They do not accept a new verification baseline.
+
+`dna_accept_baseline` and `codebase-dna accept-baseline` are the explicit trust boundary. Use them only after a human has reviewed the current state and decided it should become the comparison point for future verification.
+
+`dna_verify` compares against the latest accepted baseline by default. If no baseline exists, verification should be treated as incomplete rather than passing proof.
+
+## MCP Server Trust
+
+The MCP server reads source files under the configured project root and writes analysis data to the local store directory. It does not execute scanned source code.
+
+Use `serve --readOnly` when you want agents to inspect an existing analysis store without triggering scans, baseline writes, or watcher updates. This is an operational read-only mode for the MCP tools; the SQLite store may still need normal database access to open.
+
 ## What Not to Claim
 
 Do not claim:
@@ -173,4 +187,3 @@ Trust is weaker when:
 - many calls are unresolved
 - config aliases are missing
 - architecture suggestions have low confidence
-

@@ -11,9 +11,11 @@ import type { Store } from "../store.js";
 import type { ArchBoundary, BoundaryOverride } from "../types.js";
 import { now, getTopDir } from "../utils.js";
 
-function inferRole(dir: string): string {
+function inferRole(dir: string, roleHints: Record<string, string> = {}): string {
   const parts = dir.split("/");
   const name = parts[parts.length - 1]?.toLowerCase() ?? "";
+  const hinted = roleHints[dir] ?? roleHints[name];
+  if (hinted) return hinted;
   if (["routes", "route", "pages", "api", "http", "controllers", "controller", "handlers", "handler", "middleware", "requests"].includes(name)) return "entrypoint";
   if (["services", "service", "usecases", "use-cases", "actions", "jobs", "listeners", "policies"].includes(name)) return "service";
   if (["repositories", "repository", "repo", "dao"].includes(name)) return "repository";
@@ -45,7 +47,9 @@ export function analyzeArchitecture(
   store: Store,
   rootDir: string,
   layerDepth: number = 2,
-  mode: "strict" | "permissive" = "strict"
+  mode: "strict" | "permissive" = "strict",
+  permissiveScoreGap: number = 1,
+  roleHints: Record<string, string> = {}
 ): ArchBoundary[] {
   const files = store.getAllFiles();
   const edges = store.getAllImportEdges();
@@ -110,7 +114,7 @@ export function analyzeArchitecture(
     const allowedImports: string[] = [];
     const forbiddenImports: string[] = [];
     const observedImports = [...(importsFrom.get(dir) ?? new Set<string>())].sort();
-    const role = inferRole(dir);
+    const role = inferRole(dir, roleHints);
     const reciprocalEdges = observedImports.filter((otherDir) => importsFrom.get(otherDir)?.has(dir)).length;
     const confidence = boundaryConfidence(
       dirScore,
@@ -128,7 +132,7 @@ export function analyzeArchitecture(
       }
       const otherScore = scores.get(otherDir) ?? 0;
       // In permissive mode, allow imports within a small score gap (peer layers)
-      const scoreGap = mode === "permissive" ? 1 : 0;
+      const scoreGap = mode === "permissive" ? permissiveScoreGap : 0;
       if (otherScore + scoreGap >= dirScore) {
         allowedImports.push(otherDir);
       } else {

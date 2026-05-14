@@ -1,6 +1,6 @@
 /**
  * MCP Server definition for codebase-dna.
- * Exposes the 8 core tools to AI coding agents.
+ * Exposes the codebase-dna MCP tools to AI coding agents.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -30,7 +30,7 @@ export class DnaMcpServer {
   ) {
     this.server = new McpServer({
       name: "codebase-dna",
-      version: "1.2.0",
+      version: "1.3.0",
     });
 
     this.registerTools();

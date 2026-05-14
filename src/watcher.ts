@@ -8,6 +8,7 @@ import type { DnaConfig } from "./types.js";
 import type { Store } from "./store.js";
 import { fullScan, scanFileStaticSignals } from "./scanner.js";
 import { detectLanguage, normalizePath } from "./utils.js";
+import { loadConfig } from "./config.js";
 
 export class Watcher {
   private watcher: FSWatcher | null = null;
@@ -27,11 +28,12 @@ export class Watcher {
 
   /** Start watching the configured directories */
   start(): void {
+    if (this.watcher) return;
     const watchPaths = this.config.include.map((p) =>
       normalizePath(resolve(this.config.rootDir, p))
     );
     // Include config files that affect import resolution
-    for (const file of ["tsconfig.json", "jsconfig.json", "package.json", "composer.json"]) {
+    for (const file of ["codebase-dna.config.json", "tsconfig.json", "jsconfig.json", "package.json", "composer.json"]) {
       watchPaths.push(normalizePath(resolve(this.config.rootDir, file)));
     }
 
@@ -130,9 +132,13 @@ export class Watcher {
           // Full scans are debounced separately for conventions and architecture.
           let needsFullRefresh = false;
           for (const filePath of filesToProcess) {
-            const isConfigFile = /(?:^|\/)(?:tsconfig|jsconfig|package|composer)\.json$/.test(filePath);
+            const isDnaConfigFile = /(?:^|\/)codebase-dna\.config\.json$/.test(filePath);
+            const isConfigFile = isDnaConfigFile || /(?:^|\/)(?:tsconfig|jsconfig|package|composer)\.json$/.test(filePath);
             const lang = detectLanguage(filePath);
             if (isConfigFile || !lang) {
+              if (isDnaConfigFile) {
+                this.config = loadConfig(this.config.rootDir);
+              }
               needsFullRefresh = true;
               continue;
             }
@@ -141,9 +147,12 @@ export class Watcher {
               needsFullRefresh = true;
               continue;
             }
-            scanFileStaticSignals(this.config, this.store, filePath);
+            const result = scanFileStaticSignals(this.config, this.store, filePath);
+            if (result.skipped) {
+              needsFullRefresh = true;
+            }
           }
-          if (needsFullRefresh || filesToProcess.length > 0) {
+          if (needsFullRefresh) {
             this.triggerFullRefresh();
           }
         } catch (err: any) {
@@ -169,8 +178,8 @@ export class Watcher {
 
   private handleFileRemove(filePath: string): void {
     const normalized = normalizePath(filePath);
-    // Queue the file for processing. The debounced fullScan will identify
-    // that the file no longer exists on disk and remove it from the store.
+    // Queue the file so the incremental pass can remove stale per-file data
+    // before scheduling a project-wide refresh for conventions and boundaries.
     this.fileQueue.add(normalized);
     this.triggerIncrementalScan();
   }

@@ -9,7 +9,7 @@
 
 Use this loop for AI-assisted work:
 
-1. Run `dna_scan` once to establish a baseline.
+1. Run `dna_scan` to refresh local analysis.
 2. Before substantial edits, run `dna_context`.
 3. Before changing a function, use `dna_contract`, `dna_callers`, or `dna_impact`.
 4. Before adding an import, use `dna_can_import`.
@@ -20,7 +20,7 @@ Use this loop for AI-assisted work:
 
 | Tool | Use it when | Output |
 | --- | --- | --- |
-| `dna_scan` | Starting work or refreshing all analysis. | Scan counts and a new baseline snapshot. |
+| `dna_scan` | Starting work or refreshing all analysis. | Scan counts; baseline is not changed. |
 | `dna_conventions` | You need naming, style, async, export, or type patterns. | Dominant conventions with confidence and examples. |
 | `dna_check_style` | You want to check one proposed file, variable, function, or class name. | Pass/fail style feedback. |
 | `dna_boundaries` | You want to inspect inferred and explicit architecture layers. | Layer list, allowed imports, forbidden imports, source, confidence. |
@@ -81,10 +81,24 @@ npx -y codebase-dna@latest init --rootDir C:/Projects/my-app
 
 ### scan
 
-Run a full scan and establish a baseline:
+Refresh analysis without accepting a new baseline:
 
 ```bash
 npx -y codebase-dna@latest scan --rootDir C:/Projects/my-app
+```
+
+### verify
+
+Verify current analysis against the latest accepted baseline:
+
+```bash
+npx -y codebase-dna@latest verify --rootDir C:/Projects/my-app
+```
+
+Machine-readable output:
+
+```bash
+npx -y codebase-dna@latest verify --rootDir C:/Projects/my-app --format json
 ```
 
 ### accept-baseline
@@ -103,6 +117,12 @@ Write a Markdown report:
 
 ```bash
 npx -y codebase-dna@latest report --rootDir C:/Projects/my-app --out DNA_REPORT.md
+```
+
+Machine-readable output:
+
+```bash
+npx -y codebase-dna@latest report --rootDir C:/Projects/my-app --format json
 ```
 
 ### suggest-boundaries
@@ -141,9 +161,31 @@ npx -y codebase-dna@latest serve --rootDir C:/Projects/my-app
 
 This command is usually launched by your AI tool, not by hand.
 
+Serve an existing analysis store without scan or watcher writes:
+
+```bash
+npx -y codebase-dna@latest serve --rootDir C:/Projects/my-app --readOnly
+```
+
+### doctor
+
+Check setup health:
+
+```bash
+npx -y codebase-dna@latest doctor --rootDir C:/Projects/my-app
+```
+
+### mcp-config
+
+Print ready-to-paste MCP config:
+
+```bash
+npx -y codebase-dna@latest mcp-config cursor --rootDir C:/Projects/my-app
+```
+
 ## Baseline Rules
 
-`dna_scan` and `dna_accept_baseline` create snapshots.
+`dna_scan` refreshes the analysis store only. `dna_accept_baseline` creates the trusted baseline snapshot.
 
 `dna_verify` compares the current project against a baseline. It can report:
 
@@ -154,4 +196,3 @@ This command is usually launched by your AI tool, not by hand.
 - new symbols or files that do not match previous naming conventions
 
 If a change is intentional, run `dna_accept_baseline` after reviewing the result.
-

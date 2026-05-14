@@ -13,12 +13,33 @@ const configSchema = z.object({
   conventionThreshold: z.number().min(0).max(1).optional(),
   maxDepth: z.number().int().min(1).optional(),
   layerDepth: z.number().int().min(1).optional(),
+  permissiveScoreGap: z.number().int().min(0).optional(),
   storeDir: z.string().optional(),
   aliasPatterns: z.array(z.string()).optional(),
   aliasSourceDirs: z.array(z.string()).optional(),
   architectureMode: z.enum(["strict", "permissive"]).optional(),
   namingExemptions: z.array(z.string()).optional(),
+  conventionOverrides: z.array(z.object({
+    category: z.enum([
+      "naming_files",
+      "naming_variables",
+      "naming_functions",
+      "naming_classes",
+      "imports_style",
+      "async_pattern",
+      "error_handling",
+      "export_style",
+      "type_style",
+      "function_style",
+      "variable_declarations",
+    ]),
+    dominantPattern: z.string(),
+    name: z.string().optional(),
+    confidence: z.number().min(0).max(1).optional(),
+  })).optional(),
+  boundaryRoleHints: z.record(z.string(), z.string()).optional(),
   maxFileSize: z.number().int().min(0).optional(),
+  readOnly: z.boolean().optional(),
   boundaryOverrides: z.array(z.object({
     layer: z.string(),
     allowedImports: z.array(z.string()),
@@ -44,6 +65,7 @@ const DEFAULT_CONFIG: DnaConfig = {
     "**/coverage/**",
     "**/.next/**",
     "**/.nuxt/**",
+    "**/benchmarks/fixtures/**",
     "**/bootstrap/cache/**",
     "**/public/build/**",
     "**/.codebase-dna/**",
@@ -51,13 +73,17 @@ const DEFAULT_CONFIG: DnaConfig = {
   conventionThreshold: 0.75,
   maxDepth: 3,
   layerDepth: 2,
+  permissiveScoreGap: 1,
   storeDir: ".codebase-dna",
   aliasPatterns: ["@/", "~/"],
   aliasSourceDirs: [".", "src", "lib", "app"],
   architectureMode: "strict",
   namingExemptions: ["index", "main", "cli", "api", "app", "server"],
+  conventionOverrides: [],
+  boundaryRoleHints: {},
   boundaryOverrides: [],
   maxFileSize: 1_048_576,  // 1MB — skip generated/minified bundles
+  readOnly: false,
 };
 
 export function loadConfig(rootDir?: string): DnaConfig {
@@ -109,6 +135,8 @@ export function loadConfig(rootDir?: string): DnaConfig {
     ...DEFAULT_CONFIG,
     ...userConfig,
     rootDir: finalRoot,
+    // maxDepth is kept as a backwards-compatible alias for layerDepth.
+    layerDepth: userConfig.layerDepth ?? userConfig.maxDepth ?? DEFAULT_CONFIG.layerDepth,
     storeDir: userConfig.storeDir ?? DEFAULT_CONFIG.storeDir,
   };
 }
@@ -121,10 +149,12 @@ export function getDefaultConfigContent(): string {
       include: DEFAULT_CONFIG.include,
       exclude: DEFAULT_CONFIG.exclude,
       conventionThreshold: DEFAULT_CONFIG.conventionThreshold,
-      maxDepth: DEFAULT_CONFIG.maxDepth,
       layerDepth: DEFAULT_CONFIG.layerDepth,
+      permissiveScoreGap: DEFAULT_CONFIG.permissiveScoreGap,
       storeDir: ".codebase-dna",
       architectureMode: DEFAULT_CONFIG.architectureMode,
+      conventionOverrides: DEFAULT_CONFIG.conventionOverrides,
+      boundaryRoleHints: DEFAULT_CONFIG.boundaryRoleHints,
     },
     null,
     2

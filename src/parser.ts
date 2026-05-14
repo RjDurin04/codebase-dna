@@ -38,6 +38,12 @@ export interface ParsedExport {
   line: number;
 }
 
+export interface ParsedTypeAlias {
+  name: string;
+  target: string;
+  line: number;
+}
+
 /** Parsed static call site inside a function/method */
 export interface ParsedCall {
   callee: string;
@@ -88,6 +94,7 @@ export interface ParsedClass {
 export interface ParseResult {
   imports: ParsedImport[];
   exports: ParsedExport[];
+  typeAliases: ParsedTypeAlias[];
   functions: ParsedFunction[];
   classes: ParsedClass[];
   variableDeclarations: Array<{
@@ -219,6 +226,51 @@ function extractCallSite(node: any, isNew: boolean = false): ParsedCall {
   };
 }
 
+function propertyName(node: any): string | null {
+  if (!node) return null;
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "StringLiteral") return node.value;
+  return null;
+}
+
+function importBindingsFromPattern(id: any, fallbackLocalKind: "namespace" | "default" = "namespace"): ParsedImportBinding[] {
+  if (!id) return [];
+  if (id.type === "Identifier") {
+    return [{ imported: fallbackLocalKind === "default" ? "default" : "*", local: id.name, kind: fallbackLocalKind }];
+  }
+  if (id.type !== "ObjectPattern") return [];
+
+  const bindings: ParsedImportBinding[] = [];
+  for (const prop of id.properties ?? []) {
+    if (prop.type !== "ObjectProperty") continue;
+    const imported = propertyName(prop.key);
+    if (!imported) continue;
+    if (prop.value.type === "Identifier") {
+      bindings.push({ imported, local: prop.value.name, kind: "named" });
+    }
+  }
+  return bindings;
+}
+
+function importBindingsFromCall(path: any): ParsedImportBinding[] {
+  let current = path.parentPath;
+  if (current?.node?.type === "AwaitExpression") current = current.parentPath;
+
+  if (current?.node?.type === "MemberExpression" && !current.node.computed) {
+    const imported = propertyName(current.node.property);
+    const declarator = current.parentPath?.node;
+    if (imported && declarator?.type === "VariableDeclarator" && declarator.id?.type === "Identifier") {
+      return [{ imported, local: declarator.id.name, kind: "named" }];
+    }
+  }
+
+  if (current?.node?.type === "VariableDeclarator") {
+    return importBindingsFromPattern(current.node.id);
+  }
+
+  return [];
+}
+
 /** Parse a source file and extract all structural information */
 export function parseFile(source: string, language: Language, filePath: string = "unknown"): ParseResult {
   if (language === "php") {
@@ -233,6 +285,7 @@ export function parseFile(source: string, language: Language, filePath: string =
   const result: ParseResult = {
     imports: [],
     exports: [],
+    typeAliases: [],
     functions: [],
     classes: [],
     variableDeclarations: [],
@@ -512,6 +565,21 @@ export function parseFile(source: string, language: Language, filePath: string =
                   : "computed";
             cls.methods.push(mFn);
           }
+        } else if (
+          (member.type === "ClassProperty" || member.type === "ClassPrivateProperty") &&
+          member.value?.type === "ArrowFunctionExpression"
+        ) {
+          const mFn = extractFunction(member.value, source, lines, true);
+          if (mFn) {
+            mFn.kind = "method";
+            mFn.name =
+              member.key.type === "Identifier"
+                ? member.key.name
+                : member.key.type === "PrivateName"
+                  ? member.key.id.name
+                  : "computed";
+            cls.methods.push(mFn);
+          }
         }
       }
       result.classes.push(cls);
@@ -545,15 +613,16 @@ export function parseFile(source: string, language: Language, filePath: string =
         result.imports.push({
           source: node.arguments[0].value,
           specifiers: ["*"],
-          bindings: [],
+          bindings: importBindingsFromCall(path),
           isTypeOnly: false,
           line: node.loc?.start.line ?? 0,
         });
       } else if (node.callee.type === "Identifier" && node.callee.name === "require" && node.arguments.length > 0 && node.arguments[0].type === "StringLiteral") {
+        const bindings = importBindingsFromCall(path);
         result.imports.push({
           source: node.arguments[0].value,
-          specifiers: ["*"],
-          bindings: [],
+          specifiers: bindings.length > 0 ? bindings.map((binding) => binding.imported) : ["*"],
+          bindings,
           isTypeOnly: false,
           line: node.loc?.start.line ?? 0,
         });
@@ -613,8 +682,16 @@ export function parseFile(source: string, language: Language, filePath: string =
       result.interfaceCount++;
     },
 
-    TSTypeAliasDeclaration() {
+    TSTypeAliasDeclaration(path) {
       result.typeAliasCount++;
+      const target = typeToString(path.node.typeAnnotation);
+      if (target && target !== "complex" && target !== "{ ... }") {
+        result.typeAliases.push({
+          name: path.node.id.name,
+          target,
+          line: path.node.loc?.start.line ?? 0,
+        });
+      }
     },
 
     TSEnumDeclaration() {

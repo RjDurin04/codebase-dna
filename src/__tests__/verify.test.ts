@@ -13,9 +13,11 @@ function makeConfig(): DnaConfig {
     rootDir: TEST_ROOT,
     include: [], exclude: [],
     conventionThreshold: 0.75, maxDepth: 3, layerDepth: 2,
+    permissiveScoreGap: 1,
     storeDir: join(TEST_ROOT, ".codebase-dna"),
     aliasPatterns: [], aliasSourceDirs: [],
     architectureMode: "strict", namingExemptions: ["index"],
+    conventionOverrides: [], boundaryRoleHints: {},
     boundaryOverrides: [], maxFileSize: 1_048_576,
   };
 }

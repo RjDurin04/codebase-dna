@@ -59,7 +59,6 @@ function makeConfig(rootDir: string, storeDir: string): DnaConfig {
     ],
     conventionThreshold: 0.75,
     maxDepth: 3,
-    layerDepth: 2,
     aliasPatterns: ["@/", "~/"],
     aliasSourceDirs: [".", "src", "lib", "app"],
     architectureMode: "strict",
@@ -69,6 +68,10 @@ function makeConfig(rootDir: string, storeDir: string): DnaConfig {
     ...userConfig,
     rootDir,
     storeDir,
+    layerDepth: userConfig.layerDepth ?? userConfig.maxDepth ?? 2,
+    permissiveScoreGap: userConfig.permissiveScoreGap ?? 1,
+    conventionOverrides: userConfig.conventionOverrides ?? [],
+    boundaryRoleHints: userConfig.boundaryRoleHints ?? {},
   };
 }
 

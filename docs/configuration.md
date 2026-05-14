@@ -49,20 +49,24 @@ npx -y codebase-dna@latest init --rootDir C:/Projects/my-app
     "**/build/**",
     "**/.next/**",
     "**/coverage/**",
+    "**/benchmarks/fixtures/**",
     "**/*.test.*",
     "**/*.spec.*",
     "**/__tests__/**",
     "**/.codebase-dna/**"
   ],
   "conventionThreshold": 0.75,
-  "maxDepth": 3,
   "layerDepth": 2,
+  "permissiveScoreGap": 1,
   "storeDir": ".codebase-dna",
   "aliasPatterns": ["@/", "~/"],
   "aliasSourceDirs": [".", "src", "lib", "app"],
   "architectureMode": "strict",
   "namingExemptions": ["index", "main", "cli", "api", "app", "server"],
   "maxFileSize": 1048576,
+  "readOnly": false,
+  "conventionOverrides": [],
+  "boundaryRoleHints": {},
   "boundaryOverrides": []
 }
 ```
@@ -74,15 +78,19 @@ npx -y codebase-dna@latest init --rootDir C:/Projects/my-app
 | `rootDir` | current project root | Usually set with `--rootDir` instead of config. |
 | `include` | JS, TS, JSX, TSX, PHP patterns | File patterns to consider for scanning. Unsupported extensions still require parser support before they are analyzed. |
 | `exclude` | dependencies, build output, tests, store | Files and folders to ignore. |
-| `conventionThreshold` | `0.75` | Minimum share needed before a pattern is treated as a convention. |
-| `maxDepth` | `3` | Limits depth used by some structural analysis. |
+| `conventionThreshold` | `0.75` | Minimum share needed before a pattern is treated as established. Weaker signals may still be reported as guidance. |
+| `maxDepth` | `3` | Backwards-compatible alias for `layerDepth` when `layerDepth` is omitted. |
 | `layerDepth` | `2` | How many path segments define an architecture layer. |
+| `permissiveScoreGap` | `1` | Score gap allowed between inferred peer layers in permissive architecture mode. |
 | `storeDir` | `.codebase-dna` | Local SQLite store directory. |
 | `aliasPatterns` | `["@/", "~/"]` | Import prefixes that should be treated as internal aliases. |
 | `aliasSourceDirs` | `[".", "src", "lib", "app"]` | Directories to probe when resolving aliases. |
 | `architectureMode` | `strict` | Controls severity for explicit boundary violations. |
 | `namingExemptions` | common framework names | Names that should not count as naming violations. |
 | `maxFileSize` | `1048576` | Skip very large files to avoid scanning generated bundles. |
+| `readOnly` | `false` | MCP serve mode flag that blocks scan/baseline writes and disables the watcher when set by `serve --readOnly`. |
+| `conventionOverrides` | `[]` | Manual convention rules to use when statistical signals are weak or intentionally mixed. |
+| `boundaryRoleHints` | `{}` | Optional directory-name to role hints for non-standard or non-English layer names. |
 | `boundaryOverrides` | `[]` | Explicit architecture rules chosen by your team. |
 
 ## Supported Languages and include
@@ -262,3 +270,25 @@ Lower it when the project is small or inconsistent:
 ```
 
 Lower thresholds produce more suggestions, but they can also make weaker patterns look more important than they are.
+
+## Convention Overrides
+
+Use `conventionOverrides` when a project has an intentional style that the statistical analyzer cannot infer confidently, such as a small codebase or a 50/50 mixed history.
+
+```json
+{
+  "conventionOverrides": [
+    {
+      "category": "naming_functions",
+      "dominantPattern": "camelCase",
+      "name": "Function naming"
+    },
+    {
+      "category": "naming_classes",
+      "dominantPattern": "PascalCase"
+    }
+  ]
+}
+```
+
+Overrides are stored with full confidence and are used by style checks and verification.

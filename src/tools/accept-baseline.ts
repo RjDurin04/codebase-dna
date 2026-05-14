@@ -14,6 +14,13 @@ export function registerAcceptBaselineTool(
     {},
     async () => {
       try {
+        if (config.readOnly) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: "Read-only mode is enabled. `dna_accept_baseline` is disabled because it writes a verification baseline." }],
+          };
+        }
+
         const result = await fullScan(config, store, true, true);
         return {
           content: [
@@ -21,7 +28,9 @@ export function registerAcceptBaselineTool(
               type: "text",
               text:
                 `Accepted current codebase state as the verification baseline in ${result.durationMs}ms.\n` +
-                `- Files scanned: ${result.filesScanned}\n` +
+                `- Files discovered: ${result.filesDiscovered}\n` +
+                `- Files analyzed: ${result.filesScanned}\n` +
+                `- Files skipped: ${result.filesSkipped}${result.oversizedFilesSkipped ? ` (${result.oversizedFilesSkipped} oversized)` : ""}\n` +
                 `- Conventions found: ${result.conventionsFound}\n` +
                 `- Architectural boundaries inferred: ${result.boundariesFound}\n` +
                 `- Static contract signals extracted: ${result.contractsFound}\n` +

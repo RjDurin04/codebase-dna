@@ -29,6 +29,76 @@ function averageConfidence(contracts: BehavioralContract[]): number {
   return Math.round((total / contracts.length) * 100);
 }
 
+export function generateDnaReportData(store: Store, config: DnaConfig): Record<string, unknown> {
+  const files = store.getAllFiles();
+  const conventions = store.getAllConventions();
+  const boundaries = store.getAllBoundaries();
+  const contracts = store.getAllContracts();
+  const importEdges = store.getAllImportEdges();
+  const callEdges = store.getAllCallEdges();
+  const internalCallEdges = callEdges.filter((edge) => edge.resolution !== "external");
+  const resolvedInternalCallEdges = internalCallEdges.filter((edge) => edge.targetFile && edge.targetSymbol);
+  const externalCallEdges = callEdges.filter((edge) => edge.resolution === "external");
+  const latestBaseline = store.getLatestSnapshot(true);
+  const latestSnapshot = store.getLatestSnapshot(false);
+  const latestFileScan = files.reduce((latest, file) => Math.max(latest, file.lastScanned), 0);
+
+  const boundaryViolations = [];
+  const boundaryAdvisories = [];
+  for (const edge of importEdges) {
+    const result = checkImportAllowed(
+      boundaries,
+      edge.source,
+      edge.target,
+      config.rootDir,
+      config.layerDepth,
+      config.architectureMode
+    );
+    const item = {
+      source: relativeFile(config, edge.source),
+      target: relativeFile(config, edge.target),
+      specifiers: edge.specifiers,
+      result,
+    };
+    if (!result.allowed) boundaryViolations.push(item);
+    else if (result.severity === "warning") boundaryAdvisories.push(item);
+  }
+
+  return {
+    summary: {
+      filesTracked: files.length,
+      importEdges: importEdges.length,
+      callEdges: callEdges.length,
+      internalCallEdges: internalCallEdges.length,
+      resolvedInternalCallEdges: resolvedInternalCallEdges.length,
+      externalCallEdges: externalCallEdges.length,
+      conventions: conventions.length,
+      architecturalLayers: boundaries.length,
+      staticContracts: contracts.length,
+      exportedContracts: contracts.filter((contract) => contract.exported).length,
+      averageContractConfidence: averageConfidence(contracts),
+      latestBaseline: latestBaseline?.createdAt ? new Date(latestBaseline.createdAt).toISOString() : null,
+      latestSnapshot: latestSnapshot?.createdAt ? new Date(latestSnapshot.createdAt).toISOString() : null,
+      latestFileLevelAnalysis: latestFileScan > 0 ? new Date(latestFileScan).toISOString() : null,
+    },
+    conventions,
+    boundaries,
+    contracts: contracts.map((contract) => ({
+      ...contract,
+      filePath: relativeFile(config, contract.filePath),
+    })),
+    boundaryViolations,
+    boundaryAdvisories,
+    callGraph: {
+      edges: callEdges.map((edge) => ({
+        ...edge,
+        callerFile: relativeFile(config, edge.callerFile),
+        targetFile: edge.targetFile ? relativeFile(config, edge.targetFile) : null,
+      })),
+    },
+  };
+}
+
 export function generateDnaReport(store: Store, config: DnaConfig): string {
   const files = store.getAllFiles();
   const conventions = store.getAllConventions();
@@ -36,7 +106,8 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   const contracts = store.getAllContracts();
   const importEdges = store.getAllImportEdges();
   const callEdges = store.getAllCallEdges();
-  const resolvedCallEdges = callEdges.filter((edge) => edge.targetFile && edge.targetSymbol);
+  const internalCallEdges = callEdges.filter((edge) => edge.resolution !== "external");
+  const resolvedInternalCallEdges = internalCallEdges.filter((edge) => edge.targetFile && edge.targetSymbol);
   const externalCallEdges = callEdges.filter((edge) => edge.resolution === "external");
   const latestBaseline = store.getLatestSnapshot(true);
   const latestSnapshot = store.getLatestSnapshot(false);
@@ -58,32 +129,29 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
     }
   }
 
-  const boundaryViolations = importEdges
-    .map((edge) => ({
-      edge,
-      result: checkImportAllowed(
-        boundaries,
-        edge.source,
-        edge.target,
-        config.rootDir,
-        config.layerDepth,
-        config.architectureMode
-      ),
-    }))
-    .filter(({ result }) => !result.allowed);
-  const boundaryAdvisories = importEdges
-    .map((edge) => ({
-      edge,
-      result: checkImportAllowed(
-        boundaries,
-        edge.source,
-        edge.target,
-        config.rootDir,
-        config.layerDepth,
-        config.architectureMode
-      ),
-    }))
-    .filter(({ result }) => result.allowed && result.severity === "warning");
+  const boundaryViolations: Array<{
+    edge: { source: string; target: string; specifiers: string[] };
+    result: ReturnType<typeof checkImportAllowed>;
+  }> = [];
+  const boundaryAdvisories: Array<{
+    edge: { source: string; target: string; specifiers: string[] };
+    result: ReturnType<typeof checkImportAllowed>;
+  }> = [];
+  for (const edge of importEdges) {
+    const result = checkImportAllowed(
+      boundaries,
+      edge.source,
+      edge.target,
+      config.rootDir,
+      config.layerDepth,
+      config.architectureMode
+    );
+    if (!result.allowed) {
+      boundaryViolations.push({ edge, result });
+    } else if (result.severity === "warning") {
+      boundaryAdvisories.push({ edge, result });
+    }
+  }
 
   const calledCounts = new Map<string, number>();
   const callerFanout = new Map<string, number>();
@@ -95,9 +163,14 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
     }
   }
   for (const edge of callEdges) {
+    if (edge.resolution === "external") {
+      const callerKey = `${edge.callerFile}::${edge.callerSymbol}`;
+      callerFanout.set(callerKey, (callerFanout.get(callerKey) ?? 0) + 1);
+      continue;
+    }
     const callee = edge.targetSymbol ?? edge.calleeName;
     const calleeLeaf = callee.split(".").pop() ?? callee;
-    if (edge.targetSymbol || internalSymbolAliases.has(callee) || internalSymbolAliases.has(calleeLeaf)) {
+    if ((edge.targetFile && edge.targetSymbol) || internalSymbolAliases.has(callee) || internalSymbolAliases.has(calleeLeaf)) {
       calledCounts.set(callee, (calledCounts.get(callee) ?? 0) + 1);
     }
     const callerKey = `${edge.callerFile}::${edge.callerSymbol}`;
@@ -117,7 +190,7 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   lines.push(`| Files tracked | ${files.length} |`);
   lines.push(`| Import edges | ${importEdges.length} |`);
   lines.push(`| Call edges | ${callEdges.length} |`);
-  lines.push(`| Resolved call edges | ${resolvedCallEdges.length} / ${callEdges.length} |`);
+  lines.push(`| Resolved internal call edges | ${resolvedInternalCallEdges.length} / ${internalCallEdges.length} |`);
   lines.push(`| External call edges | ${externalCallEdges.length} |`);
   lines.push(`| Conventions | ${conventions.length} |`);
   lines.push(`| Architectural layers | ${boundaries.length} |`);
@@ -138,7 +211,7 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   } else {
     lines.push("| Category | Pattern | Confidence | Occurrences |");
     lines.push("| --- | --- | ---: | ---: |");
-    for (const convention of conventions.sort((a, b) => a.category.localeCompare(b.category))) {
+    for (const convention of conventions.sort((a, b) => a.confidence - b.confidence || a.category.localeCompare(b.category))) {
       lines.push(
         `| ${tableCell(convention.category)} | ${tableCell(convention.dominantPattern)} | ${Math.round(convention.confidence * 100)}% | ${convention.totalOccurrences} |`
       );
@@ -226,7 +299,7 @@ export function generateDnaReport(store: Store, config: DnaConfig): string {
   if (callEdges.length === 0) {
     lines.push("No call edges discovered.");
   } else {
-    lines.push(`Resolved internal call targets: ${resolvedCallEdges.length}/${callEdges.length}. External calls: ${externalCallEdges.length}. Unresolved calls are still listed as static call sites, but they are lower-trust evidence.`);
+    lines.push(`Resolved internal call targets: ${resolvedInternalCallEdges.length}/${internalCallEdges.length}. External calls: ${externalCallEdges.length}. Unresolved calls are still listed as static call sites, but they are lower-trust evidence.`);
     lines.push("");
     lines.push("Most-called internal symbols:");
     if (calledCounts.size === 0) {
