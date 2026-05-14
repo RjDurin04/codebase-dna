@@ -1,6 +1,6 @@
 {
   "name": "codebase-dna",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Codebase intelligence layer for AI coding agents - auto-discovers conventions, architecture, and static contract signals via MCP",
   "type": "module",
   "main": "dist/src/index.js",
@@ -21,7 +21,8 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "benchmark": "npm run build -- --pretty false && node dist/benchmarks/run-benchmark.js",
-    "prepublishOnly": "npm run build"
+    "release:check": "npm run lint && npm test && npm run build && npm run benchmark && npm audit && npm pack --dry-run",
+    "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
     "mcp",

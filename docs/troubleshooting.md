@@ -206,3 +206,19 @@ npx -y codebase-dna@latest accept-baseline --rootDir C:/Projects/my-app
 ```
 
 Do this only after reviewing the reported drift.
+
+## Verify Says No Baseline Exists
+
+`scan` refreshes analysis, but it does not accept a trusted baseline.
+
+After reviewing the current report/context, run:
+
+```bash
+npx -y codebase-dna@latest accept-baseline --rootDir C:/Projects/my-app
+```
+
+Then run:
+
+```bash
+npx -y codebase-dna@latest verify --rootDir C:/Projects/my-app
+```

@@ -80,6 +80,7 @@ function createEmptyResult(): ParseResult {
   return {
     imports: [],
     exports: [],
+    typeAliases: [],
     functions: [],
     classes: [],
     variableDeclarations: [],
@@ -322,11 +323,18 @@ function isNetworkCall(callee: string): boolean {
 }
 
 function isDatabaseCall(callee: string): boolean {
+  const root = callee.split(/::|\./)[0] ?? callee;
   const method = callee.split(/::|\./).pop() ?? callee;
+  const explicitDatabaseRoot =
+    ["DB", "Schema", "PDO", "mysqli"].includes(root) ||
+    /(?:Query|Builder|Repository|Model)$/.test(root) ||
+    /(?:query|builder|repository|model|table|db)$/i.test(root);
+
   return (
     callee.startsWith("DB::") ||
     callee.startsWith("Schema::") ||
-    ["query", "table", "select", "insert", "update", "delete", "transaction", "create", "save", "destroy", "find", "where", "with", "paginate", "first", "get", "belongsTo", "hasMany", "belongsToMany", "morphMany"].includes(method)
+    ["query", "table", "select", "insert", "update", "delete", "transaction"].includes(method) ||
+    (explicitDatabaseRoot && ["create", "save", "destroy", "find", "where", "with", "paginate", "first", "get", "belongsTo", "hasMany", "belongsToMany", "morphMany"].includes(method))
   );
 }
 
@@ -566,7 +574,7 @@ function collectVariables(node: any, result: ParseResult): void {
     if (!name || /^(this|GLOBALS|_SERVER|_GET|_POST|_FILES|_COOKIE|_SESSION|_REQUEST|_ENV)$/.test(name)) {
       return;
     }
-    const key = `${name}:${lineOf(variable)}`;
+    const key = name;
     if (seen.has(key)) return;
     seen.add(key);
     result.variableDeclarations.push({

@@ -95,9 +95,9 @@ describe("resolveConventions", () => {
     expect(fileConv!.confidence).toBeGreaterThanOrEqual(0.75);
   });
 
-  test("excludes conventions below threshold", () => {
+  test("keeps weak mixed conventions visible below threshold", () => {
     const acc = createAccumulator();
-    // 5 kebab vs 5 camel — 50% confidence, below 0.75 threshold
+    // 5 kebab vs 5 camel - 50% confidence, below 0.75 threshold
     for (let i = 0; i < 5; i++) {
       const code = `export const x = ${i};`;
       accumulateFile(acc, parseFile(code, "typescript", `my-file-${i}.ts`), `my-file-${i}.ts`);
@@ -106,7 +106,19 @@ describe("resolveConventions", () => {
 
     const conventions = resolveConventions(acc, 0.75);
     const fileConv = conventions.find(c => c.category === "naming_files");
-    expect(fileConv).toBeUndefined();
+    expect(fileConv).toBeDefined();
+    expect(fileConv!.confidence).toBe(0.5);
+  });
+
+  test("unknown naming evidence lowers confidence instead of inflating it", () => {
+    const acc = createAccumulator();
+    const parsed = parseFile(`const processData = 1; const formatName = 2; const user = 3; const order = 4;`, "typescript", "mixed-names.ts");
+    accumulateFile(acc, parsed, "mixed-names.ts");
+
+    const conventions = resolveConventions(acc, 0.75);
+    const variableConv = conventions.find(c => c.category === "naming_variables");
+    expect(variableConv?.dominantPattern).toBe("camelCase");
+    expect(variableConv?.confidence).toBe(0.5);
   });
 
   test("returns empty array for empty accumulator", () => {

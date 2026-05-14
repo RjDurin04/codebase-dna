@@ -280,6 +280,25 @@ describe("Parser — decorators and class features", () => {
     expect(cls.methods[0].sideEffects).toContain("network");
     expect(cls.methods[0].async).toBe(true);
   });
+
+  test("extracts class arrow field methods", () => {
+    const code = `
+      export class UserController {
+        load = async (id: string): Promise<string> => {
+          if (!id) throw new Error("missing id");
+          return fetch("/api/users/" + id).then(r => r.text());
+        };
+      }
+    `;
+    const result = parseFile(code, "typescript", "user-controller.ts");
+    const cls = result.classes[0];
+    const method = cls.methods.find(m => m.name === "load");
+    expect(method).toBeDefined();
+    expect(method!.kind).toBe("method");
+    expect(method!.async).toBe(true);
+    expect(method!.throwStatements).toContain("Error");
+    expect(method!.sideEffects).toContain("network");
+  });
 });
 
 describe("Parser — error recovery", () => {

@@ -24,12 +24,14 @@ export function registerConventionsTool(server: McpServer, store: Store): void {
 
         const text = filtered
           .map(
-            (c) =>
-              `## ${c.name}\n` +
-              `- Dominant Pattern: **${c.dominantPattern}** (${(c.confidence * 100).toFixed(0)}% confidence)\n` +
+            (c) => {
+              const strength = c.confidence >= 0.75 ? "established" : "weak signal";
+              return `## ${c.name}\n` +
+              `- Dominant Pattern: **${c.dominantPattern}** (${(c.confidence * 100).toFixed(0)}% confidence, ${strength})\n` +
               `- Occurrences: ${c.totalOccurrences}\n` +
               `- Examples:\n` +
-              c.examples.map((ex) => `  - \`${ex.code}\` (in ${ex.file})`).join("\n")
+              c.examples.map((ex) => `  - \`${ex.code}\` (in ${ex.file})`).join("\n");
+            }
           )
           .join("\n\n");
 

@@ -15,6 +15,12 @@ import type {
   DnaConfig,
 } from "./types.js";
 
+function symbolLeaf(symbol: string | null | undefined): string | null {
+  if (!symbol) return null;
+  const parts = symbol.split(/::|\./);
+  return parts[parts.length - 1] || symbol;
+}
+
 export class Store {
   private db: Database.Database;
 
@@ -117,10 +123,12 @@ export class Store {
           caller_symbol TEXT NOT NULL,
           callee_name TEXT NOT NULL,
           callee_kind TEXT NOT NULL,
+          callee_leaf TEXT NOT NULL DEFAULT '',
           line INTEGER NOT NULL,
           confidence REAL NOT NULL DEFAULT 0.5,
           target_file TEXT,
           target_symbol TEXT,
+          target_leaf TEXT,
           resolution TEXT NOT NULL DEFAULT 'unresolved',
           PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
         );
@@ -145,6 +153,8 @@ export class Store {
         CREATE INDEX IF NOT EXISTS idx_import_target ON import_edges(target_file);
         CREATE INDEX IF NOT EXISTS idx_call_caller ON call_edges(caller_symbol);
         CREATE INDEX IF NOT EXISTS idx_call_callee ON call_edges(callee_name);
+        CREATE INDEX IF NOT EXISTS idx_call_callee_leaf ON call_edges(callee_leaf);
+        CREATE INDEX IF NOT EXISTS idx_call_target_leaf ON call_edges(target_leaf);
       `);
       this.db.pragma("user_version = 1");
     }
@@ -185,15 +195,19 @@ export class Store {
           caller_symbol TEXT NOT NULL,
           callee_name TEXT NOT NULL,
           callee_kind TEXT NOT NULL,
+          callee_leaf TEXT NOT NULL DEFAULT '',
           line INTEGER NOT NULL,
           confidence REAL NOT NULL DEFAULT 0.5,
           target_file TEXT,
           target_symbol TEXT,
+          target_leaf TEXT,
           resolution TEXT NOT NULL DEFAULT 'unresolved',
           PRIMARY KEY (caller_file, caller_symbol, callee_name, line)
         );
         CREATE INDEX IF NOT EXISTS idx_call_caller ON call_edges(caller_symbol);
         CREATE INDEX IF NOT EXISTS idx_call_callee ON call_edges(callee_name);
+        CREATE INDEX IF NOT EXISTS idx_call_callee_leaf ON call_edges(callee_leaf);
+        CREATE INDEX IF NOT EXISTS idx_call_target_leaf ON call_edges(target_leaf);
       `);
       this.db.pragma("user_version = 3");
     }
@@ -213,6 +227,32 @@ export class Store {
       }
       this.db.exec("CREATE INDEX IF NOT EXISTS idx_call_target_symbol ON call_edges(target_symbol)");
       this.db.pragma("user_version = 4");
+    }
+
+    // Version 5: Add leaf columns for indexed caller/callee lookup by method name.
+    if (currentVersion < 5) {
+      const callColumns = this.db.pragma("table_info(call_edges)") as Array<{ name: string }>;
+      const callColumnNames = new Set(callColumns.map((c) => c.name));
+      if (!callColumnNames.has("callee_leaf")) {
+        this.db.exec("ALTER TABLE call_edges ADD COLUMN callee_leaf TEXT NOT NULL DEFAULT ''");
+      }
+      if (!callColumnNames.has("target_leaf")) {
+        this.db.exec("ALTER TABLE call_edges ADD COLUMN target_leaf TEXT");
+      }
+
+      const rows = this.db
+        .prepare("SELECT rowid, callee_name, target_symbol FROM call_edges")
+        .all() as Array<{ rowid: number; callee_name: string; target_symbol: string | null }>;
+      const update = this.db.prepare("UPDATE call_edges SET callee_leaf = ?, target_leaf = ? WHERE rowid = ?");
+      for (const row of rows) {
+        update.run(symbolLeaf(row.callee_name) ?? "", symbolLeaf(row.target_symbol), row.rowid);
+      }
+
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_call_callee_leaf ON call_edges(callee_leaf);
+        CREATE INDEX IF NOT EXISTS idx_call_target_leaf ON call_edges(target_leaf);
+      `);
+      this.db.pragma("user_version = 5");
     }
   }
 
@@ -490,21 +530,25 @@ export class Store {
   // --- Call graph ---
 
   upsertCallEdge(edge: CallEdge): void {
+    const calleeLeaf = symbolLeaf(edge.calleeName) ?? "";
+    const targetLeaf = symbolLeaf(edge.targetSymbol);
     this.db
       .prepare(
         `INSERT INTO call_edges (caller_file, caller_symbol, callee_name, callee_kind,
-          line, confidence, target_file, target_symbol, resolution)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          callee_leaf, line, confidence, target_file, target_symbol, target_leaf, resolution)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(caller_file, caller_symbol, callee_name, line) DO UPDATE SET
-          callee_kind=?, confidence=?, target_file=?, target_symbol=?, resolution=?`
+          callee_kind=?, callee_leaf=?, confidence=?, target_file=?, target_symbol=?, target_leaf=?, resolution=?`
       )
       .run(
         edge.callerFile, edge.callerSymbol, edge.calleeName,
-        edge.calleeKind, edge.line, edge.confidence,
+        edge.calleeKind, calleeLeaf, edge.line, edge.confidence,
         edge.targetFile ?? null, edge.targetSymbol ?? null,
+        targetLeaf,
         edge.resolution ?? "unresolved",
-        edge.calleeKind, edge.confidence,
+        edge.calleeKind, calleeLeaf, edge.confidence,
         edge.targetFile ?? null, edge.targetSymbol ?? null,
+        targetLeaf,
         edge.resolution ?? "unresolved"
       );
   }
@@ -521,16 +565,27 @@ export class Store {
   }
 
   getCallers(calleeName: string): CallEdge[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM call_edges
-         WHERE target_symbol = ?
-            OR target_symbol LIKE ?
-            OR callee_name = ?
-            OR callee_name LIKE ?
-         ORDER BY caller_file, caller_symbol, line`
-      )
-      .all(calleeName, `%.${calleeName}`, calleeName, `%.${calleeName}`) as any[];
+    const isQualified = calleeName.includes(".") || calleeName.includes("::");
+    const leaf = symbolLeaf(calleeName) ?? calleeName;
+    const rows = isQualified
+      ? this.db
+          .prepare(
+            `SELECT * FROM call_edges
+             WHERE target_symbol = ?
+                OR callee_name = ?
+             ORDER BY caller_file, caller_symbol, line`
+          )
+          .all(calleeName, calleeName) as any[]
+      : this.db
+          .prepare(
+            `SELECT * FROM call_edges
+             WHERE target_symbol = ?
+                OR callee_name = ?
+                OR target_leaf = ?
+                OR callee_leaf = ?
+             ORDER BY caller_file, caller_symbol, line`
+          )
+          .all(calleeName, calleeName, leaf, leaf) as any[];
     return rows.map((r) => this.rowToCallEdge(r));
   }
 
@@ -560,14 +615,6 @@ export class Store {
   // --- Snapshots ---
 
   createSnapshot(snap: Omit<Snapshot, "id">): number {
-    // Retention policy: cap non-baselines at 10, baselines at 5
-    this.db.prepare(
-      "DELETE FROM snapshots WHERE is_baseline = 0 AND id NOT IN (SELECT id FROM snapshots WHERE is_baseline = 0 ORDER BY created_at DESC LIMIT 10)"
-    ).run();
-    this.db.prepare(
-      "DELETE FROM snapshots WHERE is_baseline = 1 AND id NOT IN (SELECT id FROM snapshots WHERE is_baseline = 1 ORDER BY created_at DESC LIMIT 5)"
-    ).run();
-
     const info = this.db
       .prepare(
         `INSERT INTO snapshots (created_at, contracts_hash, conventions_hash, boundaries_hash, contracts_json, conventions_json, boundaries_json, import_edges_json, tracked_files_json, is_baseline)
@@ -585,6 +632,13 @@ export class Store {
         snap.filesJson,
         snap.isBaseline ? 1 : 0
       );
+    // Retention policy: cap non-baselines at 10, baselines at 5 after the new snapshot is stored.
+    this.db.prepare(
+      "DELETE FROM snapshots WHERE is_baseline = 0 AND id NOT IN (SELECT id FROM snapshots WHERE is_baseline = 0 ORDER BY created_at DESC, id DESC LIMIT 10)"
+    ).run();
+    this.db.prepare(
+      "DELETE FROM snapshots WHERE is_baseline = 1 AND id NOT IN (SELECT id FROM snapshots WHERE is_baseline = 1 ORDER BY created_at DESC, id DESC LIMIT 5)"
+    ).run();
     return Number(info.lastInsertRowid);
   }
 

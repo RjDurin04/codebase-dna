@@ -19,6 +19,12 @@ export function registerSuggestBoundariesTool(
     async ({ forceScan = true }) => {
       try {
         if (forceScan) {
+          if (config.readOnly) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: "Read-only mode is enabled. Call `dna_suggest_boundaries` with `forceScan: false` to use the existing analysis store." }],
+            };
+          }
           await fullScan(config, store, false);
         }
         const suggestion = suggestBoundaryOverrides(store.getAllBoundaries());

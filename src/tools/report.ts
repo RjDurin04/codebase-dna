@@ -19,6 +19,12 @@ export function registerReportTool(
     async ({ forceScan = true }) => {
       try {
         if (forceScan) {
+          if (config.readOnly) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: "Read-only mode is enabled. Call `dna_report` with `forceScan: false` to report on the existing analysis store." }],
+            };
+          }
           await fullScan(config, store, false);
         }
 

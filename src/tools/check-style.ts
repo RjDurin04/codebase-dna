@@ -29,6 +29,12 @@ export function registerCheckStyleTool(server: McpServer, store: Store, config: 
           return { content: [{ type: "text", text: `No established convention found for ${type} naming.` }] };
         }
 
+        if (conv.confidence < config.conventionThreshold) {
+          return {
+            content: [{ type: "text", text: `Weak ${type} naming signal only: ${conv.dominantPattern} has ${(conv.confidence * 100).toFixed(0)}% confidence, below the configured ${(config.conventionThreshold * 100).toFixed(0)}% threshold. Treat this as guidance, not a violation.` }]
+          };
+        }
+
         const proposedStyle = detectNamingStyle(name, config.namingExemptions);
         
         if (proposedStyle === "unknown") {

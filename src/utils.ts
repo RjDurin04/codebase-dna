@@ -3,16 +3,16 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { extname, relative, dirname, sep } from "node:path";
+import { extname, relative, dirname, posix } from "node:path";
 import type { Language } from "./types.js";
 
 /**
  * Compute SHA-256 hash of a string.
- * Truncated to 16 hex chars (64 bits) for compact storage.
- * Collision probability is ~1-in-2^32 at 65K items — acceptable for dev tooling.
+ * Truncated to 32 hex chars (128 bits) for compact storage.
+ * Collision risk is negligible for large monorepos.
  */
 export function hash(content: string): string {
-  return createHash("sha256").update(content).digest("hex").slice(0, 16);
+  return createHash("sha256").update(content).digest("hex").slice(0, 32);
 }
 
 /** Read a file and return its content with hash */
@@ -78,7 +78,12 @@ export function getTopDir(filePath: string, rootDir: string, depth: number = 2):
 
 /** Normalize a path for consistent comparison */
 export function normalizePath(p: string): string {
-  return p.split(sep).join("/");
+  const forward = p.replace(/\\/g, "/");
+  if (/[?*{}[\]]/.test(forward)) return forward;
+  const normalized = posix.normalize(forward);
+  return forward.startsWith("//") && !normalized.startsWith("//")
+    ? `/${normalized}`
+    : normalized;
 }
 
 /** Timestamp in milliseconds for sub-second ordering accuracy */

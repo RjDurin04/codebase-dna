@@ -26,10 +26,9 @@ export function registerContextTool(
         if (conventions.length === 0) {
           text += "No conventions discovered yet.\n";
         } else {
-          // Conventions are already filtered by threshold during resolveConventions(),
-          // so all stored conventions meet the confidence bar.
           for (const c of conventions) {
-            text += `- **${c.name}**: Use \`${c.dominantPattern}\` (${Math.round(c.confidence * 100)}% adherence)\n`;
+            const label = c.confidence >= config.conventionThreshold ? "established" : "weak signal";
+            text += `- **${c.name}**: Use \`${c.dominantPattern}\` (${Math.round(c.confidence * 100)}% adherence, ${label})\n`;
           }
         }
 

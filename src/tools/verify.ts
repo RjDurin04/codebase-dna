@@ -78,13 +78,15 @@ export function verifyAgainstSnapshot(
     if (prevEdgesSet.has(`${edge.source}::${edge.target}`)) continue;
     const result = checkImportAllowed(prevBoundaries, edge.source, edge.target, config.rootDir, config.layerDepth, config.architectureMode);
     if (!result.allowed) {
-      lines.push(`- **Boundary Violation**: \`${edge.source}\` illegally imports \`${edge.target}\` based on the architecture rules from the previous snapshot (${result.reason})`);
+      lines.push(`- **Boundary Violation**: \`${edge.source}\` illegally imports \`${edge.target}\` based on the architecture rules from the comparison baseline (${result.reason})`);
     }
   }
 
   // Deep verification: Check current symbols against PREVIOUS conventions.
-  const fnNaming = prevConventions.find((c: any) => c.category === "naming_functions");
-  const classNaming = prevConventions.find((c: any) => c.category === "naming_classes");
+  const establishedConvention = (category: string) =>
+    prevConventions.find((c: any) => c.category === category && (c.confidence ?? 1) >= config.conventionThreshold);
+  const fnNaming = establishedConvention("naming_functions");
+  const classNaming = establishedConvention("naming_classes");
 
   if (fnNaming || classNaming) {
     const prevContractsSet = new Set(prevContracts.map((p: any) => `${p.filePath}::${p.symbolName}`));
@@ -113,7 +115,7 @@ export function verifyAgainstSnapshot(
   }
 
   // Check file naming by comparing current vs previous file lists
-  const fileNaming = prevConventions.find((c: any) => c.category === "naming_files");
+  const fileNaming = establishedConvention("naming_files");
   if (fileNaming) {
     let prevFilePaths: string[] = [];
     try { prevFilePaths = JSON.parse(previous.filesJson); } catch { /* empty */ }
@@ -138,12 +140,18 @@ export function registerVerifyTool(server: McpServer, store: Store, config: DnaC
     "dna_verify",
     "Verify if recent codebase changes violate existing conventions, boundaries, or static contract signals. Call this after generating code.",
     {
-      forceScan: z.boolean().optional().describe("If true, forces a full scan before verifying. If false, uses existing store data (kept fresh by the file watcher). Default: false."),
-      baselineOnly: z.boolean().optional().describe("If true, compares against the last explicit dna_scan/dna_accept_baseline baseline. If false, compares against the latest snapshot. Default: true.")
+      forceScan: z.boolean().optional().describe("If true, forces a full analysis refresh before verifying without changing the baseline. If false, uses existing store data (kept fresh by the file watcher). Default: false."),
+      baselineOnly: z.boolean().optional().describe("If true, compares against the last explicit dna_accept_baseline baseline. If false, compares against the latest snapshot. Default: true.")
     },
     async ({ forceScan = false, baselineOnly = true }) => {
       try {
         if (forceScan) {
+          if (config.readOnly) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: "Read-only mode is enabled. Run `dna_verify` with `forceScan: false` to use the existing analysis store." }],
+            };
+          }
           await fullScan(config, store, false);
         }
 
@@ -151,20 +159,20 @@ export function registerVerifyTool(server: McpServer, store: Store, config: DnaC
 
         if (result.noSnapshot) {
           return {
-            content: [{ type: "text", text: "No baseline snapshot found. Run `dna_scan` or `dna_accept_baseline` to establish a baseline, then call `dna_verify` after editing." }],
+            content: [{ type: "text", text: "No baseline snapshot found. Run `dna_accept_baseline` to establish a trusted baseline, then call `dna_verify` after editing. `dna_scan` only refreshes analysis." }],
           };
         }
 
         if (result.corruptSnapshot) {
           return {
             isError: true,
-            content: [{ type: "text", text: `Snapshot data is corrupted and cannot be parsed: ${result.lines[0]}. Run \`dna_scan\` to create a fresh baseline.` }],
+            content: [{ type: "text", text: `Snapshot data is corrupted and cannot be parsed: ${result.lines[0]}. Run \`dna_accept_baseline\` after reviewing the current state to create a fresh baseline.` }],
           };
         }
 
         if (result.passed) {
           return {
-            content: [{ type: "text", text: "✅ Verify passed: no contract violations, convention drift, or boundary changes detected since the previous snapshot." }],
+            content: [{ type: "text", text: "✅ Verify passed: no contract violations, convention drift, or boundary changes detected since the accepted baseline." }],
           };
         }
 

@@ -16,7 +16,10 @@ describe("loadConfig", () => {
     expect(config.conventionThreshold).toBe(0.75);
     expect(config.maxDepth).toBe(3);
     expect(config.layerDepth).toBe(2);
+    expect(config.permissiveScoreGap).toBe(1);
     expect(config.architectureMode).toBe("strict");
+    expect(config.conventionOverrides).toEqual([]);
+    expect(config.boundaryRoleHints).toEqual({});
     expect(config.maxFileSize).toBe(1_048_576);
     expect(config.include.some(pattern => pattern.includes("php"))).toBe(true);
     expect(config.exclude).toContain("**/vendor/**");
@@ -33,6 +36,15 @@ describe("loadConfig", () => {
     // Non-overridden fields should retain defaults
     expect(config.maxDepth).toBe(3);
     expect(config.layerDepth).toBe(2);
+  });
+
+  test("uses maxDepth as a backwards-compatible layerDepth alias", () => {
+    writeFileSync(
+      join(TEST_ROOT, "codebase-dna.config.json"),
+      JSON.stringify({ maxDepth: 4 })
+    );
+    const config = loadConfig(TEST_ROOT);
+    expect(config.layerDepth).toBe(4);
   });
 
   test("resolves rootDir to absolute path", () => {
@@ -97,5 +109,6 @@ describe("getDefaultConfigContent", () => {
     expect(parsed.aliasSourceDirs).toBeUndefined();
     expect(parsed.namingExemptions).toBeUndefined();
     expect(parsed.boundaryOverrides).toBeUndefined();
+    expect(parsed.maxDepth).toBeUndefined();
   });
 });
